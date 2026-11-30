@@ -70,11 +70,21 @@ class IngestFormatTests(unittest.TestCase):
             ch = ingest.load_file(p)
             self.assertEqual(ch[0]["text"], "Backups run daily & are kept.")
 
-    def test_pdf_missing_tool_message(self):
-        with mock.patch("core.ingest.shutil.which", return_value=None):
-            with self.assertRaises(RuntimeError) as cm:
-                ingest.read_pdf("x.pdf")
-            self.assertIn("pkg install poppler", str(cm.exception))
+    def test_pdf_without_poppler_uses_the_builtin_extractor(self):
+        stream = b"BT /F1 12 Tf 50 700 Td (Backups run daily and are kept for 35 days.) Tj ET"
+        pdf = (b"%%PDF-1.4\n4 0 obj\n<< /Length %d >>\nstream\n" % len(stream)
+               + stream + b"\nendstream\nendobj\n%%EOF\n")
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.pdf")
+            with open(p, "wb") as f:
+                f.write(pdf)
+            with mock.patch("core.ingest.shutil.which", return_value=None):
+                chunks = ingest.load_file(p)
+            self.assertIn("Backups run daily", chunks[0]["text"])
+
+    def test_missing_pdf_file_is_a_clear_error(self):
+        with self.assertRaises(OSError):
+            ingest.read_pdf("/nonexistent/never-a-file.pdf")
 
 
 def setUpModule():

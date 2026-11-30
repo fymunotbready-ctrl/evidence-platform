@@ -90,6 +90,17 @@ class FinalizeApiTests(unittest.TestCase):
         code, data = self.req("GET", res["download"], headers=h)
         self.assertEqual(code, 200)
         self.assertTrue(data.startswith(b"PK"))
+        from modules.cybersecurity.questionnaire import _load_rows
+        path = os.path.join(self.tmp, "final-check.xlsx")
+        with open(path, "wb") as f:
+            f.write(data)
+        table = _load_rows(path)
+        head = [str(c).strip() for c in table[0]]
+        self.assertIn("reviewer", head)
+        by_q = {dict(zip(head, r))["question"]: dict(zip(head, r)) for r in table[1:]}
+        edited = by_q["Do you have a bug bounty program?"]
+        self.assertEqual(edited["status"], "edited")
+        self.assertEqual(edited["reviewer"], "Workspace owner")
         again = self.run_q(h, b"Question\nDo you have a bug bounty program?\n")
         self.assertEqual(again["needs_review"], 0)
 

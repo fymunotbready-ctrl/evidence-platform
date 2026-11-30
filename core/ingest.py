@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import zipfile
+import zlib
 from html import unescape
 from pathlib import Path
 
@@ -51,14 +52,126 @@ def read_docx(path):
     return unescape(re.sub(r"<[^>]+>", "", xml))
 
 
+def _pdf_unescape(s):
+    out, i = [], 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            n = s[i + 1]
+            if n in "nrtbf":
+                out.append({"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f"}[n])
+                i += 2
+            elif n in "()\\":
+                out.append(n)
+                i += 2
+            elif n.isdigit():
+                m = re.match(r"[0-7]{1,3}", s[i + 1:])
+                oct_ = m.group(0) if m else "0"
+                out.append(chr(int(oct_, 8)))
+                i += 1 + len(oct_)
+            elif n == "\n":
+                i += 2
+            else:
+                out.append(n)
+                i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _pdf_text(raw):
+    """Pull text runs out of one PDF content stream (no font maps)."""
+    s = raw.decode("latin-1", "replace")
+    out, i = [], 0
+    while i < len(s):
+        c = s[i]
+        if c == "(":
+            depth, j, buf = 1, i + 1, []
+            while j < len(s):
+                ch = s[j]
+                if ch == "\\" and j + 1 < len(s):
+                    buf.append(s[j:j + 2])
+                    j += 2
+                    continue
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        j += 1
+                        break
+                buf.append(ch)
+                j += 1
+            out.append(_pdf_unescape("".join(buf)))
+            i = j
+            continue
+        if s.startswith("<<", i):
+            i += 2
+            continue
+        if c == "<":
+            j = s.find(">", i)
+            if j == -1:
+                break
+            hx = re.sub(r"\s+", "", s[i + 1:j])
+            if hx and len(hx) % 2 == 0 and re.fullmatch(r"[0-9A-Fa-f]+", hx):
+                out.append(bytes.fromhex(hx).decode("latin-1"))
+            i = j + 1
+            continue
+        m = re.match(r"(?:Td|TD|T\*|ET)\b", s[i:])
+        if m:
+            out.append("\n")
+            i += m.end()
+            continue
+        i += 1
+    text = "".join(out)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def _read_pdf_builtin(path):
+    """Best-effort PDF text without poppler: plain and FlateDecode streams."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if not data.startswith(b"%PDF"):
+        raise RuntimeError(f"{os.path.basename(str(path))} is not a valid PDF file")
+    pages = []
+    for m in re.finditer(rb"stream\r?\n", data):
+        start = m.end()
+        end = data.find(b"endstream", start)
+        if end == -1:
+            continue
+        chunk = data[start:end].rstrip(b"\r\n")
+        header = data[max(0, m.start() - 400):m.start()]
+        if b"FlateDecode" in header:
+            try:
+                chunk = zlib.decompress(chunk)
+            except zlib.error:
+                try:
+                    chunk = zlib.decompressobj().decompress(chunk)
+                except zlib.error:
+                    continue
+        text = _pdf_text(chunk)
+        if text:
+            pages.append(text)
+    return "\n\n".join(pages)
+
+
 def read_pdf(path):
+    """PDF text via poppler, or a built-in extractor when poppler is absent."""
     exe = shutil.which("pdftotext")
-    if not exe:
-        raise RuntimeError("PDF support needs poppler. Run: pkg install poppler -y")
-    out = subprocess.run([exe, "-layout", str(path), "-"], capture_output=True, text=True, timeout=120)
-    if out.returncode != 0:
-        raise RuntimeError(f"Could not read PDF {path}: {out.stderr.strip()[:200]}")
-    return out.stdout.replace("\f", "\n\n")
+    if exe:
+        out = subprocess.run([exe, "-layout", str(path), "-"], capture_output=True, text=True, timeout=120)
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.replace("\f", "\n\n")
+    text = _read_pdf_builtin(path)
+    readable = sum(1 for ch in text if ch.isprintable() or ch in "\n\t")
+    if len(text.strip()) < 20 or readable < 0.8 * max(1, len(text)):
+        raise RuntimeError(
+            f"Could not extract text from {os.path.basename(str(path))}. "
+            "Scanned or font-encoded PDFs need poppler/OCR; upload a text-based PDF or .docx")
+    return text
 
 
 def load_file(path):

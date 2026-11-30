@@ -1,30 +1,138 @@
 # Evidence Platform
+
 Run tests: `bash run_tests.sh`   Demo: `python3 -m core.cli demo`
 
+Answers security questionnaires from your **own policy documents**, citing the exact
+sentence behind every draft and holding anything it cannot support for a human. Nothing
+is exported until a named person approves every flagged answer.
+
 ## Web console
-`EP_ADMIN_TOKEN=... python3 -m server.app --port 8080`, then open http://localhost:8080.
-Create a workspace once (admin only; returns the workspace token, shown once):
-`curl -s -X POST localhost:8080/api/workspaces -H "X-Admin-Token: $EP_ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{"name":"acme"}'`
-In the console: paste the token, upload policy documents, upload a questionnaire,
-review every flagged answer, then finalize and download the export. Finalizing
-locks the run: later approve/reject/edit calls on it are refused, so an export
-cannot drift from the decisions that produced it.
+
+```bash
+EP_ADMIN_TOKEN="$(openssl rand -base64 32)" EP_DATA=/srv/ep/data \
+  python3 -m server.app --port 8080
+```
+
+Create a workspace once (admin only). The response holds the owner's one-time password:
+
+```bash
+curl -sS -X POST localhost:8080/api/workspaces \
+  -H "X-Admin-Token: $EP_ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"acme","admin_user":"owner","admin_name":"Ada Lovelace"}'
+```
+
+Open http://localhost:8080 and sign in with the workspace, username and that password.
+Then:
+
+1. **Upload policy documents** (.md .txt .csv .docx .pdf). Answers may only cite them.
+2. **Upload a questionnaire** (.xlsx .docx .csv) and run it.
+3. **Review every flagged answer.** Approve, reject or edit; each decision is recorded
+   against the signed-in account in a tamper-evident audit log.
+4. **Finalize and export.** Every flagged answer must be decided first; finalizing
+   locks the run, so later decisions are refused and an export cannot drift from the
+   decisions that produced it.
+
+Admins manage the team under **Team**: add reviewers (upload, run, decide, finalize),
+viewers (read and download only) or more admins, change a role, reset a password,
+disable a user, and download the workspace audit log (last 1,000 entries plus an
+integrity result for the whole chain). Password resets, disabling and role changes take
+effect on sessions that are already open; the last active admin cannot be demoted or
+disabled. Any signed-in user can change their own password under **Your account**, which
+signs out their other sessions. A workspace admin can delete the whole workspace from
+the API (`DELETE /api/workspace`).
+
+### Accounts, roles and sessions
+
+- Passwords are scrypt hashes; sessions are random tokens stored as SHA-256 digests,
+  sent as an `HttpOnly; SameSite=Strict` cookie (or a bearer session token for scripts),
+  and expire after `EP_SESSION_TTL_HOURS` (default 12).
+- The reviewer on a decision is the signed-in user. A `reviewer` field in a request
+  body is ignored, so nobody can approve as someone else.
+- Sign-in is throttled per IP (`EP_RATE_LOGIN`, default 30 per 15 minutes) and per
+  account (`EP_RATE_LOGIN_ACCOUNT`, default 10 per 15 minutes), so a team behind one
+  proxy address does not share a single lockout budget.
+- Cookie-authenticated writes must send `X-EP-Client: console` (the console does); it is
+  the CSRF control, so it does not depend on the proxy keeping `Host` intact.
+- `GET /api/me`, `POST /api/me/password`, `GET|POST /api/users`,
+  `POST /api/users/<user>/{password,disable,role}`, `GET /api/metrics`, `GET /api/audit`
+  (admins), `POST /api/login`, `POST /api/logout`.
+- Creating a workspace whose users file is missing, or has no active admin, repairs it
+  once by creating or restoring the owner account — that is the upgrade path from the
+  old shared-token workspaces.
+
+## Operations
+
+- **Backups:** a snapshot of `EP_DATA` (plus the review queue and approved-answer
+  memory) is written to `EP_DATA/backups` daily, `EP_BACKUP_KEEP` kept (default 7).
+  `python3 -m server.backup backup|list|restore|prune`; restore refuses a non-empty
+  target without `--force`. Round trip is covered by tests.
+- **Retention:** `EP_RETENTION_DAYS` deletes old runs (`0` keeps everything);
+  `python3 -m server.backup prune --days N --dry-run` previews it.
+- **Health:** `GET /api/health` checks the data and engine directories are writable and
+  users are readable, and returns 503 when they are not.
+- **Metrics:** `GET /api/metrics` (admin) — `process` counters (requests, errors, runs,
+  answers, logins, failed logins, uptime, backups kept) and `workspace` counts (runs on
+  disk, finalized runs, members).
+- **Logs:** `EP_DATA/access.log`, one line per request with time, IP, method, path,
+  status, workspace, user, duration, request id (also returned as `X-Request-Id`) and
+  size. Rotated at 10 MB. No query strings, tokens or answer text.
+- **Rate limits:** per IP (`EP_RATE_IP`, 300/min), per workspace (`EP_RATE_TENANT`,
+  120/min), sign-in attempts (`EP_RATE_LOGIN`, 10 per 15 min per IP). A permission
+  denial or an expired session is never counted as a failed sign-in, so a shared
+  address or a stale tab cannot lock itself out.
+- **Proxy:** `EP_TRUST_PROXY=1` and `EP_PROXY_HOPS` (the client is the nth entry from
+  the right of `X-Forwarded-For`); set `X-Forwarded-Proto: https` so cookies are
+  `Secure` and HSTS is sent.
+
+See [docs/RUNBOOK.md](docs/RUNBOOK.md) for deploy, restore drills, monitoring and
+incident response.
+
+## Accuracy evidence
+
+`python3 -m bench.run_bench --report bench/REPORT.md` runs 55 synthetic questions
+against 6 synthetic policy documents and reports per-category auto-correct, drafts,
+misses and unsafe auto-answers, plus auto-coverage and false-answer rate. The run fails
+if any unsafe auto-answer appears. [bench/REPORT.md](bench/REPORT.md) is the last
+measured run — it is a test of the pipeline, **not** evidence against real customer
+questionnaires, which have never been run through it.
+
+## Security and legal
+
+- [docs/SECURITY.md](docs/SECURITY.md) — trust boundary, threat table, what is
+  deliberately not claimed, hardening checklist, disclosure contact.
+- [docs/legal/TERMS.md](docs/legal/TERMS.md),
+  [PRIVACY.md](docs/legal/PRIVACY.md), [DPA.md](docs/legal/DPA.md),
+  [SUBPROCESSORS.md](docs/legal/SUBPROCESSORS.md) — **drafts for a lawyer**, not
+  publishable legal documents.
 
 ## What this is not
+
 - Not a certification, audit opinion or guarantee that an answer is correct. Every
-export is a draft a named human must approve; approve/reject/edit is recorded in a
-tamper-evident audit log.
-- No user accounts, SSO, MFA, billing or email yet: a workspace is one shared bearer
-token, so team members share it and the reviewer name is self-declared.
-- No backups, retention policy or DPA yet. Keep synthetic data only until those exist.
+  export is a draft a named human approved; approve/reject/edit is recorded in a
+  tamper-evident audit log.
+- No SSO, SCIM or MFA yet: sign-in is a workspace, a username and a password. There is
+  no self-serve signup, billing or email, so there is no emailed reset link; users change
+  their own password in the console, and an admin can reset one for them.
+- No independent penetration test or security certification. The threat model is a
+  design review, not a third-party test.
+- The legal drafts are not reviewed by counsel, and the operator's entity name,
+  support address and jurisdiction are still placeholders.
+- No at-rest encryption, no off-host backup, no multi-region failover, no external
+  error tracking or alerting. The daily snapshot lives on the same disk unless you
+  copy it elsewhere.
+- Real customer questionnaires have not been tested; accuracy evidence is synthetic.
+- Keep synthetic or non-sensitive data only until a DPA is signed and a restore drill
+  has been run.
 
 ## Module B (Cybersecurity)
+
 Answer a questionnaire:
 `python3 -m modules.cybersecurity.cli run CLIENT POLICY_FOLDER questions.csv answers.csv`
 Review: `... review CLIENT` then `approve|reject|edit CLIENT ID`; export: `... finalize CLIENT answers.csv final.csv`
 Accuracy check (weekly): `python3 -m modules.cybersecurity.cli eval --log`
 
 ## AI check (optional, off by default)
+
 A yes/no check asks a model whether one evidence sentence really answers the question.
 Provider modes (`EP_LLM_PROVIDER`, or `hosted` when only `EP_LLM_URL` is set):
 - `off` (default): no model calls.
@@ -34,19 +142,22 @@ Provider modes (`EP_LLM_PROVIDER`, or `hosted` when only `EP_LLM_URL` is set):
 
 `EP_LLM_LOCAL_ONLY=1` refuses any non-loopback endpoint, so a run stays on this machine.
 Every run response reports `verify.status` (`ok` / `failed` / `off`) with counts by
-failure reason, and every export carries `provider_mode`, `local_only` and a
-per-answer `verification` value (`pass`, `off`, `fail:<reason>`, `error:<reason>`).
+failure reason, and every export carries `provider_mode`, `local_only`, a
+per-answer `verification` value (`pass`, `off`, `fail:<reason>`, `error:<reason>`) and
+the `reviewer` who approved or edited each flagged answer.
 A failed check never passes an answer: it is clamped to human review.
 Timeouts and retries: `EP_LLM_TIMEOUT` seconds per attempt (default 30) and
 `EP_LLM_RETRIES` attempts (default 3); only 429, 5xx, timeout and connection
 errors are retried, other HTTP errors fail immediately with their status.
 
 ## Module A (Healthcare) - SYNTHETIC data only
+
 Draft an appeal: `python3 -m modules.healthcare.cli appeal CLIENT POLICY_FOLDER denial.txt [--facts facts.txt]`
 Accuracy check: `python3 -m modules.healthcare.cli eval --log`
 Review queue: `python3 -m modules.cybersecurity.cli review CLIENT`
 
 ## Module C (Energy / CloseLoop Pro)
+
 Quote from a bill: `python3 -m modules.energy.cli quote CLIENT "Smith house" --bill-file bill.txt --state AZ --pdf quote.pdf`
 Quote from usage: `... quote CLIENT NAME --kwh-year 10800 --psh 5 --rate 0.15 [--battery-kw 2 --battery-hours 10]`
 Projects: `... projects CLIENT` | `... show CLIENT P-0001` | `... status CLIENT P-0001 sent|won|lost`
@@ -54,7 +165,14 @@ Accuracy check: `python3 -m modules.energy.cli eval --log`
 Default prices, sun hours and rates are APPROXIMATE samples: set your own before quoting real customers.
 
 ## Module D (Biotech research evidence finder)
+
 Finds and cites published research. Never gives medical, dosing or treatment advice.
 Ask: `python3 -m modules.biotech.cli ask CLIENT PAPERS_FOLDER "your question"`
 Fetch open-access papers: `python3 -m modules.biotech.cli fetch "kinase inhibitor" ~/papers --max 5`
 Accuracy check: `python3 -m modules.biotech.cli eval --log`
+
+## PDF notes
+
+PDF text is read with `pdftotext` when poppler is installed, and otherwise with a
+built-in extractor for text-based PDFs. Scanned PDFs need OCR, which is not supported:
+the upload is rejected with a clear message rather than silently ingesting nothing.

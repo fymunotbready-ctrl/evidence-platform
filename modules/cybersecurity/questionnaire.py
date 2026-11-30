@@ -174,9 +174,11 @@ def finalize(out_csv, final_csv, queue_items):
     final = []
     for r in rows:
         ans, status = r["answer"], "auto" if r["status"] == "ok" else "PENDING REVIEW"
+        reviewer = ""
         if r["status"] != "ok":
             for it in reversed(queue_items):
                 if it["question"] == r["question"]:
+                    reviewer = it.get("reviewer") or ""
                     if it["status"] == "approved":
                         status = "approved"
                     elif it["status"] == "edited":
@@ -187,7 +189,8 @@ def finalize(out_csv, final_csv, queue_items):
         final.append([r["question"], ans, r["source"], status,
                       r.get("verification") or "",
                       r.get("provider_mode") or info["provider_mode"],
-                      r.get("local_only") or info["local_only"]])
+                      r.get("local_only") or info["local_only"], reviewer])
     _save_rows(final_csv, [["question", "answer", "source", "status",
-                            "verification", "provider_mode", "local_only"]] + final)
+                            "verification", "provider_mode", "local_only",
+                            "reviewer"]] + final)
     return final

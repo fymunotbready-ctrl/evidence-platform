@@ -229,9 +229,9 @@ class ExportTests(ProviderEnv):
             os.environ.pop("EP_LLM_LOCAL_ONLY", None)
             rows = finalize(src, dst, [])
             out = self._rows(dst)
-        self.assertEqual(rows[0][4:], ["pass", "mock", "yes"])
-        self.assertEqual(out[0][-3:], ["verification", "provider_mode", "local_only"])
-        self.assertEqual(out[1][-3:], ["pass", "mock", "yes"])
+        self.assertEqual(rows[0][4:], ["pass", "mock", "yes", ""])  # last is reviewer
+        self.assertEqual(out[0][-4:], ["verification", "provider_mode", "local_only", "reviewer"])
+        self.assertEqual(out[1][-4:], ["pass", "mock", "yes", ""])
 
     def test_failed_check_marks_the_answer_for_review(self):
         from core.answer import answer

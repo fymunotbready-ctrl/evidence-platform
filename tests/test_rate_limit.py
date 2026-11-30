@@ -1,7 +1,8 @@
 import json, os, shutil, tempfile, threading, unittest, urllib.error, urllib.request
 from modules.cybersecurity import cli, memory
 
-KEYS = ("EP_DATA", "EP_ADMIN_TOKEN", "EP_LLM_URL", "EP_RATE_IP", "EP_RATE_TENANT", "EP_RATE_FAIL")
+KEYS = ("EP_DATA", "EP_ADMIN_TOKEN", "EP_LLM_URL", "EP_RATE_IP", "EP_RATE_TENANT",
+        "EP_RATE_LOGIN")
 
 
 class RateLimitTests(unittest.TestCase):
@@ -57,12 +58,42 @@ class RateLimitTests(unittest.TestCase):
         codes = [self.req("GET", "/api/files/" + "0" * 32 + "/answers.xlsx", headers=h)[0] for _ in range(4)]
         self.assertEqual(codes, [404, 404, 404, 429])
 
-    def test_failed_auth_lockout(self):
-        os.environ["EP_RATE_IP"] = "1000"
-        os.environ["EP_RATE_FAIL"] = "3"
+    def test_invalid_sessions_are_throttled_by_the_ip_limit(self):
+        # A bad token is always 401; volume is what gets limited, by IP.
+        os.environ["EP_RATE_IP"] = "3"
         h = {"Authorization": "Bearer nope"}
         codes = [self.req("GET", "/api/runs/" + "0" * 32 + "/review", headers=h)[0] for _ in range(4)]
         self.assertEqual(codes, [401, 401, 401, 429])
+
+    def test_permission_denials_do_not_lock_the_address(self):
+        os.environ["EP_RATE_IP"] = "1000"
+        token = self.workspace()
+        owner = {"Authorization": "Bearer " + token}
+        viewer = self.req("POST", "/api/users", json.dumps({"username": "vw", "role": "viewer"}).encode(),
+                          dict(owner, **{"Content-Type": "application/json"}))
+        self.assertEqual(viewer[0], 201, viewer[1])
+        code, out = self.req("POST", "/api/login",
+                             json.dumps({"workspace": "rl-test", "username": "vw",
+                                         "password": json.loads(viewer[1])["password"]}).encode(),
+                             {"Content-Type": "application/json"})
+        self.assertEqual(code, 200, out)
+        vh = {"Authorization": "Bearer " + json.loads(out)["session"]}
+        codes = [self.req("POST", "/api/policies", headers=vh)[0] for _ in range(25)]
+        self.assertEqual(codes, [403] * 25)
+        self.assertEqual(self.req("GET", "/api/workspace", headers=vh)[0], 200)
+
+    def test_sign_in_is_capped_per_account(self):
+        os.environ["EP_RATE_IP"] = "1000"
+        os.environ["EP_RATE_LOGIN"] = "1000"
+        os.environ["EP_RATE_LOGIN_ACCOUNT"] = "3"
+        self.workspace()
+        body = json.dumps({"workspace": "rl-test", "username": "owner",
+                           "password": "wrong-password"}).encode()
+        codes = [self.req("POST", "/api/login", body,
+                          {"Content-Type": "application/json"})[0] for _ in range(4)]
+        self.assertEqual(codes, [401, 401, 401, 429])
+        ok = self.req("POST", "/api/login", body, {"Content-Type": "application/json"})[0]
+        self.assertEqual(ok, 429)  # still locked, even for the right password later
 
     def test_log_has_no_secrets(self):
         token = self.workspace()

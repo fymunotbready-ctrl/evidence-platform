@@ -145,6 +145,16 @@ class ProductTests(unittest.TestCase):
         self.assertEqual(ws["runs"][0]["verify_passed"], 0)  # nothing was model-checked
         self.assertIn(ws["ai_check"]["provider"], ("off", "mock", "local", "hosted"))
 
+    def test_runs_are_listed_newest_first(self):
+        h, _name, first = self.make_run(b"Question\nDo you encrypt data at rest?\n")
+        code, out = self.upload("/api/questionnaires", h,
+                                [("q2.csv", b"Question\nDo you encrypt data at rest?\n")])
+        self.assertEqual(code, 200, out)
+        second = json.loads(out)["run_id"]
+        code, body, _ = self.req("GET", "/api/workspace", headers=h)
+        runs = json.loads(body)["runs"]
+        self.assertEqual([r["run_id"] for r in runs][:2], [second, first["run_id"]])
+
     def test_download_is_an_attachment_and_not_cached(self):
         h, _name, res = self.make_run(b"Question\nDo you encrypt data at rest?\n")
         code, data, headers = self.req("GET", res["download"], headers=h)
@@ -190,10 +200,11 @@ class ProductTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_questions(path)
 
-    def test_tokens_file_is_not_world_readable(self):
-        self.workspace()
-        mode = os.stat(os.path.join(self.tmp, "tokens.json")).st_mode & 0o777
-        self.assertEqual(mode, 0o600)
+    def test_credentials_files_are_not_world_readable(self):
+        _h, name = self.workspace()
+        for path in (os.path.join(self.tmp, "sessions.json"),
+                     os.path.join(self.tmp, "tenants", name, "users.json")):
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600, path)
 
     # --- per-run verification status --------------------------------------
     def test_verification_status_is_per_run_not_global(self):

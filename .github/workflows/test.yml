@@ -1,5 +1,7 @@
-name: tests
+name: ci
+
 on: [push, pull_request]
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -7,4 +9,27 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - run: python -m unittest discover -s tests -v
+      - name: Install poppler (PDF text extraction)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Accuracy bench (fails on any unsafe auto-answer)
+        run: python -m bench.run_bench --report bench/REPORT.md
+      - name: Golden evaluation
+        run: python -m modules.cybersecurity.cli eval
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the container image
+        run: docker build -t evidence-platform:ci .
+      - name: Health check inside the container
+        run: |
+          docker run -d --rm --name ep-ci -e EP_ADMIN_TOKEN=ci-token-0123456789 \
+            -p 8080:8080 evidence-platform:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/api/health; then exit 0; fi
+            sleep 1
+          done
+          echo "container did not become healthy"; docker logs ep-ci; exit 1

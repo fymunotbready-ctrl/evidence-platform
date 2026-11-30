@@ -1,0 +1,337 @@
+"""Workspace users, roles and sessions (standard library only).
+
+A workspace used to be one shared bearer token, so nobody could tell who
+approved an answer. Now every workspace has named users with a role and a
+password; a session identifies the person on every request, and the audit log
+records that identity instead of a self-declared name.
+
+Files (mode 0600):
+  <EP_DATA>/tenants/<workspace>/users.json   password hashes, roles, status
+  <EP_DATA>/sessions.json                    hashed session tokens with expiry
+
+Passwords are stored as scrypt hashes. Session tokens are random and stored
+only as SHA-256 digests, so a copied data directory cannot be replayed.
+"""
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import threading
+import time
+
+ROLES = {"admin": 3, "reviewer": 2, "viewer": 1}
+USER_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
+LOCK = threading.RLock()
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 14, 8, 1
+# A fixed hash used to keep a failed login as slow as a successful one, so
+# response time does not reveal whether a username exists.
+_DUMMY = None
+
+
+def hash_password(password, salt=None):
+    salt = salt or secrets.token_bytes(16)
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=SCRYPT_N,
+                        r=SCRYPT_R, p=SCRYPT_P, dklen=32)
+    return "scrypt$%d$%d$%d$%s$%s" % (SCRYPT_N, SCRYPT_R, SCRYPT_P,
+                                      salt.hex(), dk.hex())
+
+
+def check_password(password, stored):
+    global _DUMMY
+    if not isinstance(stored, str):
+        stored = _dummy()
+    try:
+        algo, n, r, p, salt, dk = stored.split("$")
+        if algo != "scrypt":
+            return False
+        want = bytes.fromhex(dk)
+        got = hashlib.scrypt(password.encode("utf-8"), salt=bytes.fromhex(salt),
+                             n=int(n), r=int(r), p=int(p), dklen=len(want))
+        return hmac.compare_digest(got, want)
+    except (ValueError, TypeError):
+        return False
+
+
+def _dummy():
+    global _DUMMY
+    if _DUMMY is None:
+        _DUMMY = hash_password(secrets.token_hex(16))
+    return _DUMMY
+
+
+def new_password():
+    return secrets.token_urlsafe(12)
+
+
+def _write_private(path, obj):
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=0, sort_keys=True)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+_REPORTED = set()
+
+
+def _read_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return default
+    except (ValueError, OSError) as e:
+        # A corrupt store must be visible in the logs; never print its contents.
+        if path not in _REPORTED:
+            _REPORTED.add(path)
+            import sys
+            print("auth store unreadable:", os.path.basename(path), type(e).__name__,
+                  file=sys.stderr, flush=True)
+        return default
+    return data if isinstance(data, dict) else default
+
+
+def stores_state(data_root):
+    """ok | corrupt: every workspace users.json that exists must parse."""
+    tenants = os.path.join(data_root, "tenants")
+    if not os.path.isdir(tenants):
+        return "ok"
+    for ws in os.listdir(tenants):
+        path = users_path(data_root, ws)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                if not isinstance(json.load(f), dict):
+                    return "corrupt"
+        except (ValueError, OSError):
+            return "corrupt"
+    return "ok"
+
+
+def sessions_state(data_root):
+    """ok | missing | corrupt, for the health check."""
+    path = os.path.join(data_root, "sessions.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return "missing"
+    except (ValueError, OSError):
+        return "corrupt"
+    return "ok" if isinstance(data, dict) else "corrupt"
+
+
+def users_path(data_root, workspace):
+    return os.path.join(data_root, "tenants", workspace, "users.json")
+
+
+def list_users(data_root, workspace):
+    """Public view of users: no hashes, no salts."""
+    users = _read_json(users_path(data_root, workspace), {})
+    out = []
+    for username, u in sorted(users.items()):
+        out.append({"username": username, "name": u.get("name", username),
+                    "role": u.get("role", "viewer"),
+                    "disabled": bool(u.get("disabled")),
+                    "created": u.get("created")})
+    return out
+
+
+def get_user(data_root, workspace, username):
+    users = _read_json(users_path(data_root, workspace), {})
+    u = users.get(username)
+    if not u:
+        return None
+    return {"username": username, "name": u.get("name", username),
+            "role": u.get("role", "viewer"), "disabled": bool(u.get("disabled")),
+            "id": u.get("id")}
+
+
+def create_user(data_root, workspace, username, role, name=None, password=None):
+    username = (username or "").strip().lower()
+    if not USER_RE.match(username):
+        raise ValueError("username must be 2-32 characters: a-z, 0-9, dot, dash, underscore")
+    if role not in ROLES:
+        raise ValueError("role must be admin, reviewer or viewer")
+    name = (name or "").strip()[:60] or username
+    password = password if password is not None else new_password()
+    if len(password) < 10:
+        raise ValueError("password must be at least 10 characters")
+    if len(password) > 200:
+        raise ValueError("password must be at most 200 characters")
+    path = users_path(data_root, workspace)
+    with LOCK:
+        users = _read_json(path, {})
+        if username in users:
+            raise ValueError("That username already exists")
+        users[username] = {"id": "u_" + secrets.token_hex(6), "name": name,
+                           "role": role, "pw": hash_password(password),
+                           "disabled": False, "created": int(time.time())}
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        _write_private(path, users)
+    return {"username": username, "id": users[username]["id"], "role": role,
+            "name": name}, password
+
+
+def reset_password(data_root, workspace, username):
+    path = users_path(data_root, workspace)
+    with LOCK:
+        users = _read_json(path, {})
+        if username not in users:
+            raise KeyError(username)
+        password = new_password()
+        users[username]["pw"] = hash_password(password)
+        _write_private(path, users)
+    return password
+
+
+def set_disabled(data_root, workspace, username, disabled=True):
+    path = users_path(data_root, workspace)
+    with LOCK:
+        users = _read_json(path, {})
+        if username not in users:
+            raise KeyError(username)
+        users[username]["disabled"] = bool(disabled)
+        _write_private(path, users)
+    return bool(disabled)
+
+
+def set_role(data_root, workspace, username, role):
+    if role not in ROLES:
+        raise ValueError("role must be admin, reviewer or viewer")
+    path = users_path(data_root, workspace)
+    with LOCK:
+        users = _read_json(path, {})
+        if username not in users:
+            raise KeyError(username)
+        users[username]["role"] = role
+        _write_private(path, users)
+    return role
+
+
+def count_admins(data_root, workspace):
+    return sum(1 for u in list_users(data_root, workspace)
+               if u["role"] == "admin" and not u["disabled"])
+
+
+def authenticate(data_root, workspace, username, password):
+    username = (username or "").strip().lower()
+    user = _read_json(users_path(data_root, workspace), {}).get(username)
+    stored = user["pw"] if user else _dummy()
+    ok = check_password(password or "", stored)
+    if not user or not ok or user.get("disabled"):
+        return None
+    return {"workspace": workspace, "user_id": user["id"],
+            "username": username, "name": user.get("name", username),
+            "role": user.get("role", "viewer")}
+
+
+def delete_sessions_for(data_root, workspace, username=None, user_id=None):
+    path = os.path.join(data_root, "sessions.json")
+    with LOCK:
+        sessions = _read_json(path, {})
+        keep = {}
+        for digest, s in sessions.items():
+            same_ws = s.get("workspace") == workspace
+            if same_ws and not username and not user_id:
+                continue  # whole workspace: revoke every session
+            if same_ws and ((username and s.get("username") == username)
+                            or (user_id and s.get("user_id") == user_id)):
+                continue
+            keep[digest] = s
+        _write_private(path, keep)
+
+
+def issue_session(data_root, user, ttl_seconds=None):
+    if ttl_seconds is None:
+        ttl = int(os.environ.get("EP_SESSION_TTL_HOURS", "12")) * 3600
+    else:
+        ttl = int(ttl_seconds)
+    token = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    path = os.path.join(data_root, "sessions.json")
+    now = time.time()
+    with LOCK:
+        sessions = _read_json(path, {})
+        sessions = {k: v for k, v in sessions.items() if v.get("exp", 0) > now}
+        # A user's sessions are capped so scripted sign-ins cannot grow the file
+        # without bound; the oldest are dropped first.
+        mine = sorted(((d, s) for d, s in sessions.items()
+                       if s.get("user_id") == user["user_id"]),
+                      key=lambda kv: kv[1].get("created", 0))
+        for old_digest, _ in mine[:max(0, len(mine) - 19)]:
+            sessions.pop(old_digest, None)
+        sessions[digest] = {"workspace": user["workspace"], "user_id": user["user_id"],
+                            "username": user["username"], "name": user["name"],
+                            "role": user["role"], "exp": now + ttl,
+                            "created": now}
+        os.makedirs(data_root, exist_ok=True)
+        _write_private(path, sessions)
+    return token
+
+
+def resolve_session(data_root, token):
+    if not token:
+        return None
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    path = os.path.join(data_root, "sessions.json")
+    with LOCK:
+        sessions = _read_json(path, {})
+        s = sessions.get(digest)
+        if not s:
+            return None
+        if s.get("exp", 0) <= time.time():
+            sessions.pop(digest, None)
+            _write_private(path, sessions)
+            return None
+        # Re-read the account: a role change, rename or disable must take effect
+        # on sessions that already exist, not only at the next sign-in.
+        user = get_user(data_root, s["workspace"], s["username"])
+        if not user or user["disabled"] or user["id"] != s.get("user_id"):
+            sessions.pop(digest, None)
+            _write_private(path, sessions)
+            return None
+        return {"workspace": s["workspace"], "user_id": user["id"],
+                "username": user["username"], "name": user["name"],
+                "role": user["role"]}
+
+
+def revoke_session(data_root, token):
+    if not token:
+        return False
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    path = os.path.join(data_root, "sessions.json")
+    with LOCK:
+        sessions = _read_json(path, {})
+        if digest not in sessions:
+            return False
+        sessions.pop(digest)
+        _write_private(path, sessions)
+    return True
+
+
+def change_password(data_root, workspace, username, current, new):
+    """Change your own password. Returns False when `current` is wrong."""
+    if not isinstance(new, str) or len(new) < 10:
+        raise ValueError("new password must be at least 10 characters")
+    if len(new) > 200:
+        raise ValueError("new password must be at most 200 characters")
+    path = users_path(data_root, workspace)
+    with LOCK:
+        users = _read_json(path, {})
+        user = users.get(username)
+        if not user:
+            raise KeyError(username)
+        if not check_password(current or "", user.get("pw")):
+            return False
+        user["pw"] = hash_password(new)
+        _write_private(path, users)
+    return True
+
+
+def at_least(role, needed):
+    return ROLES.get(role, 0) >= ROLES.get(needed, 99)

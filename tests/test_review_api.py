@@ -85,7 +85,7 @@ class ReviewApiTests(unittest.TestCase):
         res = self.items(h, run)
         self.assertEqual(res["pending"], 0)
         self.assertEqual(res["items"][0]["status"], "approved")
-        self.assertEqual(res["items"][0]["reviewer"], "Sam")
+        self.assertEqual(res["items"][0]["reviewer"], "Workspace owner")
 
     def test_edit_and_reject(self):
         h, run = self.make_run()
@@ -102,10 +102,13 @@ class ReviewApiTests(unittest.TestCase):
         rid = self.items(h, run)["items"][0]["review_id"]
         self.assertEqual(self.post_json(f"/api/review/{rid}", h, {"decision": "edit", "reviewer": "Sam"})[0], 400)
 
-    def test_reviewer_required(self):
+    def test_supplied_reviewer_name_is_ignored(self):
         h, run = self.make_run()
         rid = self.items(h, run)["items"][0]["review_id"]
-        self.assertEqual(self.post_json(f"/api/review/{rid}", h, {"decision": "approve", "reviewer": " "})[0], 400)
+        code, out = self.post_json(f"/api/review/{rid}", h,
+                                   {"decision": "approve", "reviewer": "Mallory"})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(json.loads(out)["reviewer"], "Workspace owner")
 
     def test_bad_decision(self):
         h, run = self.make_run()
@@ -137,7 +140,7 @@ class ReviewApiTests(unittest.TestCase):
                 if n == "audit.jsonl":
                     with open(os.path.join(root, n)) as f:
                         txt = f.read()
-                    if "review_approved" in txt and "AuditSam" in txt:
+                    if "review_approved" in txt and "Workspace owner" in txt:
                         found = True
         self.assertTrue(found)
 
