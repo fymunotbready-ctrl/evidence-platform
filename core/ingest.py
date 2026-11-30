@@ -1,4 +1,5 @@
 import csv
+import os
 import re
 import shutil
 import subprocess
@@ -34,9 +35,17 @@ def chunk_text(text, source, max_chars=500):
     return chunks
 
 
+MAX_UNZIPPED = 20 * 1024 * 1024  # a 20 MB upload must not expand without bound
+
+
 def read_docx(path):
-    with zipfile.ZipFile(path) as z:
-        xml = z.read("word/document.xml").decode("utf-8", errors="replace")
+    try:
+        with zipfile.ZipFile(path) as z:
+            if z.getinfo("word/document.xml").file_size > MAX_UNZIPPED:
+                raise ValueError("Document is too large once unpacked (max 20 MB)")
+            xml = z.read("word/document.xml").decode("utf-8", errors="replace")
+    except (zipfile.BadZipFile, KeyError):
+        raise ValueError(f"{os.path.basename(str(path))} is not a valid .docx file")
     xml = re.sub(r"</w:p>", "\n\n", xml)
     xml = re.sub(r"<w:tab/>", " ", xml)
     return unescape(re.sub(r"<[^>]+>", "", xml))

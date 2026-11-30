@@ -1,6 +1,23 @@
 # Evidence Platform
 Run tests: `bash run_tests.sh`   Demo: `python3 -m core.cli demo`
 
+## Web console
+`EP_ADMIN_TOKEN=... python3 -m server.app --port 8080`, then open http://localhost:8080.
+Create a workspace once (admin only; returns the workspace token, shown once):
+`curl -s -X POST localhost:8080/api/workspaces -H "X-Admin-Token: $EP_ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{"name":"acme"}'`
+In the console: paste the token, upload policy documents, upload a questionnaire,
+review every flagged answer, then finalize and download the export. Finalizing
+locks the run: later approve/reject/edit calls on it are refused, so an export
+cannot drift from the decisions that produced it.
+
+## What this is not
+- Not a certification, audit opinion or guarantee that an answer is correct. Every
+export is a draft a named human must approve; approve/reject/edit is recorded in a
+tamper-evident audit log.
+- No user accounts, SSO, MFA, billing or email yet: a workspace is one shared bearer
+token, so team members share it and the reviewer name is self-declared.
+- No backups, retention policy or DPA yet. Keep synthetic data only until those exist.
+
 ## Module B (Cybersecurity)
 Answer a questionnaire:
 `python3 -m modules.cybersecurity.cli run CLIENT POLICY_FOLDER questions.csv answers.csv`

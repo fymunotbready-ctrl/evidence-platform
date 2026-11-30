@@ -29,6 +29,12 @@ class MemoryTests(unittest.TestCase):
         memory.learn("acme", [["Pen test frequency?", "Twice a year.", "", "edited"]])
         self.assertEqual(memory.lookup("acme", "Pen test frequency?")["answer"], "Twice a year.")
 
+    def test_approved_not_found_is_not_learned(self):
+        from core.answer import NOT_FOUND
+        n = memory.learn("acme", [["Bug bounty?", NOT_FOUND, "", "approved"]])
+        self.assertEqual(n, 0)
+        self.assertEqual(memory.load("acme"), [])
+
     def test_bad_tenant_is_rejected(self):
         with self.assertRaises(ValueError):
             memory.load("CLIENT")

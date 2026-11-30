@@ -12,6 +12,13 @@ NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 NUMBERED = re.compile(r"^\s*(\d+[\.\)]|Q\d+[\.\):]?)\s+\S")
 BAD_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+MAX_PART = 20 * 1024 * 1024  # a 20 MB upload must not expand without bound
+
+
+def _part(z, name):
+    if z.getinfo(name).file_size > MAX_PART:
+        raise ValueError("File is too large once unpacked (max 20 MB)")
+    return z.read(name)
 
 
 def _ext(path):
@@ -42,13 +49,13 @@ def _xlsx_rows(path):
     with z:
         sst = []
         if "xl/sharedStrings.xml" in z.namelist():
-            root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+            root = ET.fromstring(_part(z, "xl/sharedStrings.xml"))
             sst = ["".join(t.text or "" for t in si.iter(NS + "t")) for si in root.iter(NS + "si")]
         sheets = sorted((n for n in z.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)),
                         key=lambda n: int(re.findall(r"\d+", n)[0]))
         if not sheets:
             raise ValueError("No worksheet found in the .xlsx file")
-        root = ET.fromstring(z.read(sheets[0]))
+        root = ET.fromstring(_part(z, sheets[0]))
         out = []
         for row in root.iter(NS + "row"):
             cells, nxt = {}, 0
@@ -95,7 +102,7 @@ def _write_xlsx(path, rows):
 def _docx_questions(path):
     try:
         with zipfile.ZipFile(path) as z:
-            root = ET.fromstring(z.read("word/document.xml"))
+            root = ET.fromstring(_part(z, "word/document.xml"))
     except (zipfile.BadZipFile, KeyError):
         raise ValueError(f"{os.path.basename(str(path))} is not a valid .docx file")
     qs = []

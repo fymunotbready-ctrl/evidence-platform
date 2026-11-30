@@ -60,15 +60,18 @@ def cmd_run(a):
     write_answers(a.out, results)
     review = sum(1 for r in results if r["needs_review"])
     print(f"\n{len(results) - review}/{len(results)} answered with citations, {review} need review.")
-    v = _verify_mod.state()
+    v = _verify_mod.summarize(results)
     if v["status"] == "failed":
         detail = ", ".join(f"{k} x{n}" for k, n in sorted(v["failures"].items())) or v["error"]
         print(f"WARNING: AI check failed ({detail}). Answers were kept for human review; "
               f"none were passed by a failed check.")
     elif v["status"] == "off":
         print("AI check: off (no provider configured).")
+    elif v["provider"] == "mock":
+        print(f"AI check: mock (in-process, no network), {v['checked']} answer(s) checked.")
     else:
-        print(f"AI check: {v['mode']} ({'local-only' if v['local_only'] else 'network allowed'}).")
+        print(f"AI check: {v['provider']} ({'local-only' if v['local_only'] else 'network allowed'}), "
+              f"{v['checked']} answer(s) checked.")
     print(f"Saved: {a.out}")
     if review:
         print(f"Next: python3 -m modules.cybersecurity.cli review {a.tenant}")

@@ -4,6 +4,7 @@ import hashlib, json, os, re, secrets, shutil, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from core.ingest import SUPPORTED
+from server import ui
 from modules.cybersecurity import memory
 from modules.cybersecurity import cli as _cli
 from modules.cybersecurity.cli import _engine, _answer_all
@@ -48,8 +49,13 @@ def _tokens_path():
 def _load_tokens():
     try:
         with open(_tokens_path(), encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
     except FileNotFoundError:
+        return {}
+    except (ValueError, OSError):
+        print("tokens.json unreadable; no workspace token will be accepted",
+              file=sys.stderr, flush=True)
         return {}
 
 
@@ -58,6 +64,7 @@ def _save_tokens(t):
     tmp = _tokens_path() + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(t, f)
+    os.chmod(tmp, 0o600)  # token hashes are not world-readable
     os.replace(tmp, _tokens_path())
 
 
@@ -104,15 +111,30 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _send(self, code, obj=None, raw=None, ctype="application/json"):
+    def _send(self, code, obj=None, raw=None, ctype="application/json", headers=None):
         data = raw if raw is not None else json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")  # answers are client data
+        if self.headers.get("X-Forwarded-Proto", "").lower() == "https":
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self._log(code, len(data))
         self.end_headers()
         self.wfile.write(data)
+
+    def _fail(self, exc):
+        """Last-resort handler: log the class only, never request data."""
+        print("request failed:", type(exc).__name__, file=sys.stderr, flush=True)
+        try:
+            return self._send(500, {"error": "Internal error"})
+        except Exception:
+            return None
 
     def _ip(self):
         ip = self.client_address[0]
@@ -174,14 +196,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self._limited():
             return
-        return self._do_GET()
+        try:
+            return self._do_GET()
+        except Exception as e:
+            return self._fail(e)
 
     def _do_GET(self):
+        if self.path in ("/", "/index.html"):
+            return self._send(200, raw=ui.PAGE.encode(), ctype="text/html; charset=utf-8",
+                              headers={"Content-Security-Policy": ui.CSP})
+        if self.path == "/ui.js":
+            return self._send(200, raw=ui.JS.encode(), ctype="application/javascript; charset=utf-8")
+        if self.path == "/favicon.ico":
+            return self._send(204, raw=b"", ctype="image/x-icon")
         if self.path == "/api/health":
             return self._send(200, {"ok": True})
         t = self._tenant()
         if not t:
             return self._send(401, {"error": "Missing or invalid token"})
+        if self.path == "/api/workspace":
+            return self._workspace(t)
         rv = re.fullmatch(r"/api/runs/([0-9a-f]{32})/review", self.path)
         if rv:
             return self._review_list(t, rv.group(1))
@@ -190,7 +224,9 @@ class Handler(BaseHTTPRequestHandler):
             p = tenant_dir(t, "runs", m.group(1), m.group(2))
             if os.path.isfile(p):
                 with open(p, "rb") as f:
-                    return self._send(200, raw=f.read(), ctype="application/octet-stream")
+                    return self._send(200, raw=f.read(), ctype="application/octet-stream",
+                                      headers={"Content-Disposition":
+                                               'attachment; filename="%s"' % m.group(2)})
         return self._send(404, {"error": "Not found"})
 
     def do_POST(self):
@@ -216,15 +252,18 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/questionnaires":
                 return self._run(t)
             return self._send(404, {"error": "Not found"})
-        except ValueError as e:
+        except (ValueError, RuntimeError) as e:
             return self._send(400, {"error": str(e)})
-        except Exception:
-            return self._send(500, {"error": "Internal error"})
+        except Exception as e:
+            return self._fail(e)
 
     def do_DELETE(self):
         if self._limited():
             return
-        return self._do_DELETE()
+        try:
+            return self._do_DELETE()
+        except Exception as e:
+            return self._fail(e)
 
     def _do_DELETE(self):
         t = self._tenant()
@@ -294,9 +333,23 @@ class Handler(BaseHTTPRequestHandler):
                         "reviewer": q.get("reviewer"),
                         "final_answer": q.get("final_answer")})
         pending = sum(1 for i in out if i["status"] == "pending")
-        return self._send(200, {"run_id": run_id, "items": out, "pending": pending})
+        finalized = os.path.isfile(tenant_dir(t, "runs", run_id, "final.xlsx"))
+        return self._send(200, {"run_id": run_id, "items": out, "pending": pending,
+                                "finalized": finalized})
 
     def _review_decide(self, t, item_id):
+        rd = tenant_dir(t, "runs")
+        if os.path.isdir(rd):
+            for rid in os.listdir(rd):  # a finalized export must not drift from the queue
+                if os.path.isfile(os.path.join(rd, rid, "final.xlsx")):
+                    rp = os.path.join(rd, rid, "results.json")
+                    try:
+                        with open(rp) as f:
+                            ids = {r.get("review_id") for r in json.load(f)}
+                    except (OSError, ValueError):
+                        continue
+                    if item_id in ids:
+                        return self._send(409, {"error": "This run is already finalized; decisions are locked"})
         try:
             body = json.loads(self._body() or b"{}")
         except ValueError:
@@ -350,6 +403,39 @@ class Handler(BaseHTTPRequestHandler):
                                 "learned": learned,
                                 "download": f"/api/files/{run_id}/final.xlsx"})
 
+    def _workspace(self, t):
+        """What the console shows: documents on file and recent runs."""
+        pd = tenant_dir(t, "policies")
+        policies = sorted(os.listdir(pd)) if os.path.isdir(pd) else []
+        runs = []
+        rd = tenant_dir(t, "runs")
+        if os.path.isdir(rd):
+            for rid in sorted(os.listdir(rd), reverse=True):
+                if not re.fullmatch(r"[0-9a-f]{32}", rid):
+                    continue
+                rp = os.path.join(rd, rid, "results.json")
+                if not os.path.isfile(rp):
+                    continue
+                try:
+                    with open(rp) as f:
+                        results = json.load(f)
+                except (ValueError, OSError):
+                    continue
+                runs.append({"run_id": rid, "created": int(os.path.getmtime(rp)),
+                             "questions": len(results),
+                             "needs_review": sum(1 for r in results if r.get("needs_review")),
+                             "verify_failed": sum(1 for r in results if str(r.get("verification", ""))
+                                                  .startswith(("fail:", "error:"))),
+                             "verify_passed": sum(1 for r in results
+                                                  if r.get("verification") == "pass"),
+                             "finalized": os.path.isfile(os.path.join(rd, rid, "final.xlsx"))})
+                if len(runs) >= 25:
+                    break
+        info = _verify_mod.provider()
+        return self._send(200, {"workspace": t, "policies": policies, "runs": runs,
+                                "ai_check": {"provider": info["effective"], "mode": info["mode"],
+                                             "local_only": info["local_only"], "error": info["error"]}})
+
     def _run(self, t):
         files = parse_multipart(self.headers.get("Content-Type", ""), self._body())
         if len(files) != 1:
@@ -365,23 +451,27 @@ class Handler(BaseHTTPRequestHandler):
         run_id = uuid.uuid4().hex
         rd = tenant_dir(t, "runs", run_id)
         os.makedirs(rd)
-        qpath = os.path.join(rd, "input" + ext)
-        with open(qpath, "wb") as f:
-            f.write(data)
-        with LOCK:
-            _verify_mod.reset_stats()
-            qs = read_questions(qpath)
-            if not qs:
-                raise ValueError("No questions found in the file")
-            eng = _engine(t)
-            for p in policies:
-                eng.ingest(os.path.join(pol, p))
-            results = _answer_all(eng, t, qs)
-            write_answers(os.path.join(rd, "answers.xlsx"), results)
-        with open(os.path.join(rd, "results.json"), "w") as f:
-            json.dump(results, f, default=str)
+        try:
+            qpath = os.path.join(rd, "input" + ext)
+            with open(qpath, "wb") as f:
+                f.write(data)
+            with LOCK:
+                _verify_mod.reset_stats()
+                qs = read_questions(qpath)
+                if not qs:
+                    raise ValueError("No questions found in the file")
+                eng = _engine(t)
+                for p in policies:
+                    eng.ingest(os.path.join(pol, p))
+                results = _answer_all(eng, t, qs)
+                write_answers(os.path.join(rd, "answers.xlsx"), results)
+            with open(os.path.join(rd, "results.json"), "w") as f:
+                json.dump(results, f, default=str)
+        except Exception:
+            shutil.rmtree(rd, ignore_errors=True)  # a failed run leaves no partial data behind
+            raise
         review = sum(1 for r in results if r["needs_review"])
-        v = _verify_mod.state()
+        v = _verify_mod.summarize(results)
         if v["status"] == "failed":
             print("verify degraded:", json.dumps({"mode": v["mode"], "error": v["error"],
                                                   "failures": v["failures"]}),
@@ -407,6 +497,8 @@ def main():
     a = ap.parse_args()
     if not os.environ.get("EP_ADMIN_TOKEN"):
         raise SystemExit("Set EP_ADMIN_TOKEN first")
+    if len(os.environ["EP_ADMIN_TOKEN"]) < 16:
+        print("WARNING: EP_ADMIN_TOKEN is shorter than 16 characters", file=sys.stderr, flush=True)
     print(f"Evidence Engine API on http://{a.host}:{a.port}")
     serve(a.port, a.host).serve_forever()
 

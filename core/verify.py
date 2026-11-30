@@ -266,8 +266,38 @@ def verify(question, evidence, call=None):
     return check(question, evidence, call=call)["ok"]
 
 
+def summarize(results):
+    """Per-run verification summary computed from the answers themselves.
+
+    The answer list is the source of truth, so two runs can never report each
+    other's failures (unlike the process-wide counters in state()).
+    """
+    info = provider()
+    failures = {}
+    checked = 0
+    for r in results:
+        kind, _, reason = str(r.get("verification") or "skipped").partition(":")
+        if kind in ("fail", "error"):
+            checked += 1
+            key = reason or kind
+            failures[key] = failures.get(key, 0) + 1
+        elif kind == "pass":
+            checked += 1
+    if info["error"] or failures:
+        status = "failed"
+    elif info["effective"] == "off":
+        status = "off"
+    else:
+        status = "ok"
+    return {"mode": info["mode"], "provider": info["effective"],
+            "local_only": info["local_only"], "model": info["model"],
+            "status": status, "error": info["error"], "failures": failures,
+            "checked": checked, "answers": len(results)}
+
+
 def state():
-    """Run-level verification status, safe to put in API responses and logs."""
+    """Process-level diagnostics (live_stats.py, tests). API responses use
+    summarize() so concurrent runs cannot mix their results."""
     info = provider()
     fails = dict(FAILS)
     if info["error"]:

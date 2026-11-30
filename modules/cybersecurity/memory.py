@@ -1,6 +1,8 @@
 """Approved-answer memory: only human-verified answers are learned."""
 import json, os, re
 
+from core.answer import NOT_FOUND
+
 TENANT_RE = re.compile(r"^[a-z0-9-]{1,40}$")
 STOP = set("a an the do does you your is are of to for and or in on with we our how what".split())
 ROOT = os.environ.get("EP_MEMORY_DIR", "data/memory")
@@ -31,7 +33,9 @@ def learn(tenant, final_rows):
     added = 0
     for row in final_rows:
         q, ans, src, status = row[:4]
-        if status in ("approved", "edited") and str(ans).strip():
+        # Approving "not found" records a decision, not an answer; learning it
+        # would auto-answer the same question with "not found" next time.
+        if status in ("approved", "edited") and str(ans).strip() and str(ans).strip() != NOT_FOUND:
             mem[q] = {"question": q, "answer": ans, "source": src, "status": status}
             added += 1
     os.makedirs(ROOT, exist_ok=True)
