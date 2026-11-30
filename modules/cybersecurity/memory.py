@@ -25,10 +25,12 @@ def load(tenant):
 
 
 def learn(tenant, final_rows):
-    """final_rows: [question, answer, source, status] rows from finalize()."""
+    """final_rows: [question, answer, source, status, ...] rows from finalize()
+    (extra export metadata columns are ignored)."""
     mem = {m["question"]: m for m in load(tenant)}
     added = 0
-    for q, ans, src, status in final_rows:
+    for row in final_rows:
+        q, ans, src, status = row[:4]
         if status in ("approved", "edited") and str(ans).strip():
             mem[q] = {"question": q, "answer": ans, "source": src, "status": status}
             added += 1

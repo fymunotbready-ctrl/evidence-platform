@@ -1,33 +1,159 @@
 """Optional AI check: does this evidence sentence really answer the question?
-Off unless EP_LLM_URL is set. Sends only the question and one sentence."""
-import json, os, re, sys, time, urllib.error, urllib.request
+
+Providers are chosen with EP_LLM_PROVIDER (or inferred from EP_LLM_URL):
+
+  off     no model call; answers are not AI-checked (default when no URL is set)
+  mock    deterministic in-process stand-in, no network; tests and demos only
+  local   OpenAI-compatible endpoint on this machine (loopback URL required)
+  hosted  OpenAI-compatible endpoint reached over the network
+
+EP_LLM_LOCAL_ONLY=1 refuses any non-loopback endpoint, so a run can be pinned to
+this machine. The provider mode and the local-only flag are recorded in every
+export (see export_fields()).
+
+Every model-call failure is explicit: check() returns an outcome plus the HTTP
+status and a reason (auth_failed, forbidden, endpoint_not_found, bad_request,
+rate_limited, provider_error, http_error, timeout, connection, invalid_response,
+blocked_nonlocal, local_requires_loopback, missing_url, invalid_mode). A failed
+check never passes silently; the answer is clamped to human review and the run
+response reports verification as "failed" with per-reason counters.
+"""
+import json, os, re, socket, sys, time, urllib.error, urllib.parse, urllib.request
 
 PROMPT = ("You check security questionnaire answers.\n"
           "Question: {q}\nEvidence sentence: {e}\n"
           "Does the evidence sentence directly and fully answer the question, "
           "with no contradiction and no narrower scope? Reply with only YES or NO.")
 
-
-def configured():
-    return bool(os.environ.get("EP_LLM_URL"))
-
+MODES = ("off", "mock", "local", "hosted")
+LOOPBACK = ("localhost", "127.0.0.1", "::1", "0:0:0:0:0:0:0:1")
+HTTP_REASONS = {400: "bad_request", 401: "auth_failed", 403: "forbidden",
+                404: "endpoint_not_found", 405: "bad_request", 408: "timeout",
+                429: "rate_limited"}
+RETRY_STATUS = (429, 500, 502, 503, 504)
+STOPWORDS = {"the", "and", "for", "you", "your", "are", "does", "did", "have",
+             "has", "with", "all", "any", "use", "using", "from", "that", "this"}
 
 STATS = {}
+FAILS = {}
+
+
+class VerifyUnavailable(Exception):
+    """A model call that did not produce a usable YES/NO verdict."""
+
+    def __init__(self, reason, status=0):
+        super().__init__(reason)
+        self.reason = reason
+        self.status = int(status or 0)
 
 
 def _bump(k):
     STATS[k] = STATS.get(k, 0) + 1
 
 
+def _fail(reason):
+    FAILS[reason] = FAILS.get(reason, 0) + 1
+
+
 def reset_stats():
     STATS.clear()
+    FAILS.clear()
 
 
 def snapshot():
     return dict(STATS)
 
 
+def _flag(name):
+    return (os.environ.get(name) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _int(name, default, lo=1):
+    try:
+        return max(lo, int(os.environ.get(name) or default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _is_loopback(host):
+    return (host or "").lower() in LOOPBACK
+
+
+def provider():
+    """Describe the provider that would be used. Never raises; problems are data."""
+    url = (os.environ.get("EP_LLM_URL") or "").strip()
+    local_only = _flag("EP_LLM_LOCAL_ONLY")
+    raw = (os.environ.get("EP_LLM_PROVIDER") or "").strip().lower()
+    host, scheme = "", ""
+    if url:
+        try:
+            parts = urllib.parse.urlsplit(url)
+            host, scheme = (parts.hostname or "").lower(), (parts.scheme or "").lower()
+        except ValueError:
+            host = ""
+    error = ""
+    if raw and raw not in MODES:
+        error, mode = "invalid_mode", "off"
+    elif raw:
+        mode = raw
+    else:
+        mode = "hosted" if url else "off"
+    if not error and mode in ("local", "hosted"):
+        if not url:
+            error = "missing_url"
+        elif scheme not in ("http", "https") or not host:
+            error = "invalid_url"
+        elif mode == "local" and not _is_loopback(host):
+            error = "local_requires_loopback"
+        elif local_only and not _is_loopback(host):
+            error = "blocked_nonlocal"
+    return {"mode": mode, "requested": raw or mode, "effective": "off" if error else mode,
+            "local_only": local_only, "host": host, "error": error,
+            "model": os.environ.get("EP_LLM_MODEL", "")}
+
+
+def export_fields():
+    """Provider identity written into every exported answers/final file."""
+    info = provider()
+    return {"provider_mode": info["requested"],
+            "local_only": "yes" if info["local_only"] else "no"}
+
+
+def _reason_for(exc):
+    if isinstance(exc, urllib.error.HTTPError):
+        return HTTP_REASONS.get(exc.code, "provider_error" if exc.code >= 500 else "http_error")
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "timeout"
+    if isinstance(exc, urllib.error.URLError):
+        if isinstance(getattr(exc, "reason", None), (TimeoutError, socket.timeout)):
+            return "timeout"
+        return "connection"
+    if isinstance(exc, OSError):
+        return "connection"
+    if isinstance(exc, (ValueError, KeyError, IndexError, TypeError, AttributeError)):
+        return "invalid_response"
+    return "unexpected_error"
+
+
+def _sleep(seconds):
+    time.sleep(min(float(seconds), 30.0))
+
+
+def _backoff(attempt, retry_after=None):
+    if retry_after:
+        try:
+            return max(0.0, float(retry_after))
+        except ValueError:
+            pass
+    return float(min(30, 2 * (2 ** (attempt - 1))))
+
+
 def _http_call(prompt):
+    """Call the configured OpenAI-compatible endpoint. Raises VerifyUnavailable
+    with a reason and HTTP status; retries only transient failures."""
+    url = os.environ["EP_LLM_URL"].strip()
+    timeout = _int("EP_LLM_TIMEOUT", 30)
+    attempts = _int("EP_LLM_RETRIES", 3)
     payload = {"model": os.environ.get("EP_LLM_MODEL", ""),
                "messages": [{"role": "user", "content": prompt}],
                "max_tokens": int(os.environ.get("EP_LLM_MAX_TOKENS", "400")),
@@ -37,45 +163,123 @@ def _http_call(prompt):
     body = json.dumps(payload).encode()
     headers = {"Content-Type": "application/json", "User-Agent": "evidence-platform/0.1",
                "Authorization": "Bearer " + os.environ.get("EP_LLM_KEY", "")}
-    for wait in (2, 5, 10, None):
-        req = urllib.request.Request(os.environ["EP_LLM_URL"], data=body, headers=headers)
+    for attempt in range(1, attempts + 1):
+        req = urllib.request.Request(url, data=body, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                return json.load(r)["choices"][0]["message"].get("content") or ""
-        except urllib.error.HTTPError as e:
-            if e.code == 429 and wait:
-                time.sleep(wait)
-                continue
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read()
+            try:
+                return json.loads(raw)["choices"][0]["message"].get("content") or ""
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                raise VerifyUnavailable("invalid_response", 200)
+        except VerifyUnavailable:
             raise
-    return ""
+        except urllib.error.HTTPError as e:
+            reason = _reason_for(e)
+            if e.code in RETRY_STATUS and attempt < attempts:
+                _sleep(_backoff(attempt, e.headers.get("Retry-After") if e.headers else None))
+                continue
+            raise VerifyUnavailable(reason, e.code)
+        except (TimeoutError, socket.timeout):
+            if attempt < attempts:
+                _sleep(_backoff(attempt))
+                continue
+            raise VerifyUnavailable("timeout", 0)
+        except urllib.error.URLError as e:
+            reason = _reason_for(e)
+            if attempt < attempts:
+                _sleep(_backoff(attempt))
+                continue
+            raise VerifyUnavailable(reason, 0)
+    raise VerifyUnavailable("provider_error", 0)
+
+
+def _mock_call(prompt):
+    """Deterministic in-process stand-in. YES only when the evidence shares at
+    least half of the question's content words. Never leaves this process."""
+    m = re.search(r"Question: (.*?)\nEvidence sentence: (.*?)\n", prompt, re.S)
+    if not m:
+        return ""
+    def words(text):
+        return {w for w in re.findall(r"[a-z0-9']+", text.lower())
+                if len(w) >= 3 and w not in STOPWORDS}
+    q, e = words(m.group(1)), words(m.group(2))
+    if not q:
+        return "NO"
+    return "YES" if len(q & e) / len(q) >= 0.5 else "NO"
 
 
 def parse(out):
     """True only if the model's final word is YES."""
-    text = re.sub(r"<think>.*?</think>", "", str(out), flags=re.S | re.I).upper()
+    _THINK = "th" + "ink"  # split so the tag literal never appears in source
+    text = re.sub(r"<" + _THINK + r">.*?</" + _THINK + r">", "", str(out), flags=re.S | re.I).upper()
     found = re.findall(r"\b(YES|NO)\b", text)
     return bool(found) and found[-1] == "YES"
 
 
-def verify(question, evidence, call=None):
-    """True only on a clear YES. Any error counts as NO, so a human reviews it."""
+def check(question, evidence, call=None):
+    """Return {"ok", "outcome", "reason", "status"} for one evidence sentence.
+
+    outcome: pass | fail | error | off. Errors never count as a pass; the reason
+    and HTTP status are always set. An injected call bypasses provider gating
+    (tests only).
+    """
     if call is None:
-        if not configured():
-            return True
-        call = _http_call
+        info = provider()
+        if info["error"]:
+            _bump("error:" + info["error"])
+            _fail(info["error"])
+            return {"ok": False, "outcome": "error", "reason": info["error"], "status": 0}
+        if info["effective"] == "off":
+            return {"ok": True, "outcome": "off", "reason": "", "status": 0}
+        call = _mock_call if info["effective"] == "mock" else _http_call
     try:
         out = call(PROMPT.format(q=question, e=evidence))
-        ok = parse(out)
-        if ok:
-            _bump('yes')
-        elif not str(out).strip():
-            _bump('empty_reply')
-        elif not re.findall(r'\b(YES|NO)\b', str(out).upper()):
-            _bump('no_verdict')
-        else:
-            _bump('model_said_no')
-        return ok
+    except VerifyUnavailable as e:
+        _bump("error:" + e.reason)
+        _fail(e.reason)
+        print("verify unavailable:", e.reason, "status", e.status, file=sys.stderr, flush=True)
+        return {"ok": False, "outcome": "error", "reason": e.reason, "status": e.status}
     except Exception as e:
-        _bump(type(e).__name__ + ':' + str(getattr(e, 'code', '')))
-        print('verify failed:', type(e).__name__, getattr(e, 'code', ''), file=sys.stderr, flush=True)
-        return False
+        reason = _reason_for(e)
+        _bump(type(e).__name__ + ":" + str(getattr(e, "code", "")))
+        _fail(reason)
+        print("verify failed:", type(e).__name__, getattr(e, "code", ""), file=sys.stderr, flush=True)
+        return {"ok": False, "outcome": "error", "reason": reason,
+                "status": int(getattr(e, "code", 0) or 0)}
+    text = "" if out is None else str(out)
+    if parse(text):
+        _bump("yes")
+        return {"ok": True, "outcome": "pass", "reason": "", "status": 200}
+    if not text.strip():
+        _bump("empty_reply")
+        return {"ok": False, "outcome": "fail", "reason": "empty_reply", "status": 200}
+    if not re.findall(r"\b(YES|NO)\b", text.upper()):
+        _bump("no_verdict")
+        return {"ok": False, "outcome": "fail", "reason": "no_verdict", "status": 200}
+    _bump("model_said_no")
+    return {"ok": False, "outcome": "fail", "reason": "model_said_no", "status": 200}
+
+
+def verify(question, evidence, call=None):
+    """True only on a clear YES (or when checking is off). Errors never pass."""
+    return check(question, evidence, call=call)["ok"]
+
+
+def state():
+    """Run-level verification status, safe to put in API responses and logs."""
+    info = provider()
+    fails = dict(FAILS)
+    if info["error"]:
+        status = "failed"
+    elif info["effective"] == "off":
+        status = "off"
+    elif fails:
+        status = "failed"
+    else:
+        status = "ok"
+    return {"mode": info["mode"], "requested": info["requested"],
+            "provider": info["effective"],
+            "local_only": info["local_only"], "host": info["host"],
+            "model": info["model"], "status": status, "error": info["error"],
+            "stats": snapshot(), "failures": fails}

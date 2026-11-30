@@ -5,6 +5,8 @@ import zipfile
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 
+from core.verify import export_fields
+
 HEADERS = ("question", "questions", "control", "requirement")
 NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -139,16 +141,26 @@ def read_questions(path):
 
 
 def write_answers(path, results):
-    rows = [["question", "answer", "confidence", "source", "status"]]
+    """Write answers with each answer's verification outcome and the provider
+    that was used, so an export always says how it was checked."""
+    info = export_fields()
+    rows = [["question", "answer", "confidence", "source", "status",
+             "verification", "provider_mode", "local_only"]]
     for r in results:
         src = r["citations"][0]["chunk_id"] if r["citations"] else ""
         rows.append([r["question"], r["answer"], r["confidence"], src,
-                     "needs_review" if r["needs_review"] else "ok"])
+                     "needs_review" if r["needs_review"] else "ok",
+                     r.get("verification", "skipped"), info["provider_mode"], info["local_only"]])
     _save_rows(path, rows)
 
 
 def finalize(out_csv, final_csv, queue_items):
-    """Merge human review decisions into the answered file (.csv or .xlsx)."""
+    """Merge human review decisions into the answered file (.csv or .xlsx).
+
+    The provider mode and local-only flag come from the answers file (the run
+    that produced them); they are recorded in the final export too.
+    """
+    info = export_fields()
     data = _load_rows(out_csv)
     head = [str(c).strip() for c in data[0]]
     rows = [dict(zip(head, [str(c) for c in r] + [""] * (len(head) - len(r)))) for r in data[1:]]
@@ -165,6 +177,10 @@ def finalize(out_csv, final_csv, queue_items):
                     elif it["status"] == "rejected":
                         ans, status = "", "rejected"
                     break
-        final.append([r["question"], ans, r["source"], status])
-    _save_rows(final_csv, [["question", "answer", "source", "status"]] + final)
+        final.append([r["question"], ans, r["source"], status,
+                      r.get("verification") or "",
+                      r.get("provider_mode") or info["provider_mode"],
+                      r.get("local_only") or info["local_only"]])
+    _save_rows(final_csv, [["question", "answer", "source", "status",
+                            "verification", "provider_mode", "local_only"]] + final)
     return final

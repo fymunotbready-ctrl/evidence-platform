@@ -2,6 +2,7 @@ import argparse
 import os
 import sys
 
+from core import verify as _verify_mod
 from core.ingest import SUPPORTED
 from core.pipeline import Engine
 from . import evaluate as ev
@@ -34,7 +35,7 @@ def _answer_all(eng, tenant, qs):
         if hit:
             results.append({"question": q, "answer": hit["answer"], "confidence": hit["match"],
                             "citations": [{"chunk_id": "memory:" + (hit["source"] or "approved")}],
-                            "needs_review": False})
+                            "needs_review": False, "verification": "memory"})
         else:
             r = eng.ask(q)
             r["answer"] = clean_answer(r["answer"])
@@ -59,6 +60,15 @@ def cmd_run(a):
     write_answers(a.out, results)
     review = sum(1 for r in results if r["needs_review"])
     print(f"\n{len(results) - review}/{len(results)} answered with citations, {review} need review.")
+    v = _verify_mod.state()
+    if v["status"] == "failed":
+        detail = ", ".join(f"{k} x{n}" for k, n in sorted(v["failures"].items())) or v["error"]
+        print(f"WARNING: AI check failed ({detail}). Answers were kept for human review; "
+              f"none were passed by a failed check.")
+    elif v["status"] == "off":
+        print("AI check: off (no provider configured).")
+    else:
+        print(f"AI check: {v['mode']} ({'local-only' if v['local_only'] else 'network allowed'}).")
     print(f"Saved: {a.out}")
     if review:
         print(f"Next: python3 -m modules.cybersecurity.cli review {a.tenant}")

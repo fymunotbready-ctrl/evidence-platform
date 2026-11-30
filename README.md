@@ -7,6 +7,23 @@ Answer a questionnaire:
 Review: `... review CLIENT` then `approve|reject|edit CLIENT ID`; export: `... finalize CLIENT answers.csv final.csv`
 Accuracy check (weekly): `python3 -m modules.cybersecurity.cli eval --log`
 
+## AI check (optional, off by default)
+A yes/no check asks a model whether one evidence sentence really answers the question.
+Provider modes (`EP_LLM_PROVIDER`, or `hosted` when only `EP_LLM_URL` is set):
+- `off` (default): no model calls.
+- `mock`: deterministic in-process stand-in; no network; tests and demos only.
+- `local`: OpenAI-compatible endpoint on this machine; the URL must be loopback.
+- `hosted`: OpenAI-compatible endpoint over the network.
+
+`EP_LLM_LOCAL_ONLY=1` refuses any non-loopback endpoint, so a run stays on this machine.
+Every run response reports `verify.status` (`ok` / `failed` / `off`) with counts by
+failure reason, and every export carries `provider_mode`, `local_only` and a
+per-answer `verification` value (`pass`, `off`, `fail:<reason>`, `error:<reason>`).
+A failed check never passes an answer: it is clamped to human review.
+Timeouts and retries: `EP_LLM_TIMEOUT` seconds per attempt (default 30) and
+`EP_LLM_RETRIES` attempts (default 3); only 429, 5xx, timeout and connection
+errors are retried, other HTTP errors fail immediately with their status.
+
 ## Module A (Healthcare) - SYNTHETIC data only
 Draft an appeal: `python3 -m modules.healthcare.cli appeal CLIENT POLICY_FOLDER denial.txt [--facts facts.txt]`
 Accuracy check: `python3 -m modules.healthcare.cli eval --log`

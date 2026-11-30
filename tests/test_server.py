@@ -79,6 +79,52 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertTrue(data.startswith(b"PK"))
 
+    def test_provider_rejection_is_explicit_in_response_and_export(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Reject(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(401)
+                self.end_headers()
+                self.wfile.write(b'{"error":"bad key"}')
+
+            def log_message(self, *a):
+                pass
+
+        stub = ThreadingHTTPServer(("127.0.0.1", 0), Reject)
+        threading.Thread(target=stub.serve_forever, daemon=True).start()
+        os.environ["EP_LLM_URL"] = f"http://127.0.0.1:{stub.server_address[1]}/v1/chat/completions"
+        os.environ["EP_LLM_PROVIDER"] = "hosted"
+        try:
+            h = self.workspace()
+            self.upload("/api/policies", h, [("security.md", b"# Policy\nAll customer data is encrypted at rest with AES-256.\n")])
+            code, out = self.upload("/api/questionnaires", h, [("q.csv", b"Question\nDo you encrypt data at rest?\n")])
+            self.assertEqual(code, 200, out)
+            res = json.loads(out)
+            self.assertEqual(res["verify"]["status"], "failed")
+            self.assertEqual(res["verify"]["failures"], {"auth_failed": 1})
+            self.assertEqual((res["answered"], res["needs_review"]), (0, 1))
+            code, data = self.req("GET", res["download"], headers=h)
+            self.assertEqual(code, 200)
+            from modules.cybersecurity.questionnaire import _load_rows
+            p = os.path.join(self.tmp, "check.xlsx")
+            with open(p, "wb") as f:
+                f.write(data)
+            rows = _load_rows(p)
+            head = [str(c).strip() for c in rows[0]]
+            self.assertIn("provider_mode", head)
+            self.assertIn("local_only", head)
+            row = dict(zip(head, rows[1]))
+            self.assertEqual(row["provider_mode"], "hosted")
+            self.assertEqual(row["local_only"], "no")
+            self.assertEqual(row["verification"], "error:auth_failed")
+        finally:
+            stub.shutdown()
+            stub.server_close()
+            os.environ.pop("EP_LLM_URL", None)
+            os.environ.pop("EP_LLM_PROVIDER", None)
+
     def test_real_excel_upload(self):
         h = self.workspace()
         self.upload("/api/policies", h, [("p.md", b"We require MFA for all staff accounts.\n")])

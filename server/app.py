@@ -1,6 +1,6 @@
 """Evidence Engine web API (standard library only).
 Run: EP_ADMIN_TOKEN=... python3 -m server.app --port 8080"""
-import hashlib, json, os, re, secrets, shutil, threading, time, uuid
+import hashlib, json, os, re, secrets, shutil, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from core.ingest import SUPPORTED
@@ -381,8 +381,14 @@ class Handler(BaseHTTPRequestHandler):
         with open(os.path.join(rd, "results.json"), "w") as f:
             json.dump(results, f, default=str)
         review = sum(1 for r in results if r["needs_review"])
+        v = _verify_mod.state()
+        if v["status"] == "failed":
+            print("verify degraded:", json.dumps({"mode": v["mode"], "error": v["error"],
+                                                  "failures": v["failures"]}),
+                  file=sys.stderr, flush=True)
         return self._send(200, {"run_id": run_id, "questions": len(results),
-                                "answered": len(results) - review, "needs_review": review, "verify": _verify_mod.snapshot(),
+                                "answered": len(results) - review, "needs_review": review,
+                                "verify": v,
                                 "download": f"/api/files/{run_id}/answers.xlsx"})
 
 

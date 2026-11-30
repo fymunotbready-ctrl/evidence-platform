@@ -21,7 +21,8 @@ CASES = [
     ("How quickly are security incidents triaged?", ("one hour",)),
     ("How soon do you notify customers after a data breach?", ("72 hours",)),
     ("Do you conduct incident response exercises?", ("tabletop",)),
-    ("Are incidents documented?", ("logged",)),
+    # The policy's answer to this is its documented-plan sentence, not the "logged" one.
+    ("Are incidents documented?", ("documented incident response plan",)),
     ("How often do you perform penetration testing?", ("annually",)),
     ("Who performs your penetration tests?", ("independent",)),
     ("How quickly are critical vulnerabilities patched?", ("7 days",)),

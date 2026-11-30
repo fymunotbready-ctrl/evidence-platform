@@ -13,6 +13,7 @@ core/ (ingest, retrieve, answer, compose, verify, review, audit, tenant, pipelin
 ## Live
 https://evidence-platform-production.up.railway.app (Railway Free, volume /data). Synthetic data only.
 Variables: EP_ADMIN_TOKEN, EP_LLM_URL, EP_LLM_KEY, EP_LLM_MODEL, EP_LLM_REASONING, EP_LLM_MAX_TOKENS, EP_TRUST_PROXY=1.
+AI check: EP_LLM_PROVIDER=off|mock|local|hosted, EP_LLM_LOCAL_ONLY=1, EP_LLM_TIMEOUT (30s), EP_LLM_RETRIES (3).
 Rate limits per minute: IP 300, tenant 120, fail 20.
 
 ## Last verified results

@@ -1,13 +1,14 @@
 from .ingest import SENT
 from .retrieve import tokenize
 from .compose import compose
-from .verify import verify
+from .verify import check as verify_check
 
 NOT_FOUND = "Not found in the provided documents."
 
 
 def not_found(question):
-    return {"question": question, "answer": NOT_FOUND, "citations": [], "confidence": 0.0, "needs_review": True}
+    return {"question": question, "answer": NOT_FOUND, "citations": [], "confidence": 0.0,
+            "needs_review": True, "verification": "skipped"}
 
 
 def _coverage(qt, st, index):
@@ -18,7 +19,12 @@ def _coverage(qt, st, index):
 
 def answer(question, index, min_cov=0.5, review_below=0.75, llm=None):
     """Cited answer or 'not found'. Every real answer carries a citation.
-    llm: optional callable(question, passage) -> str that rewrites the answer from the cited passage."""
+    llm: optional callable(question, passage) -> str that rewrites the answer from the cited passage.
+
+    verification records what the optional AI check did: "off" (checking disabled),
+    "skipped" (not attempted at this confidence), "pass", "fail:<reason>" or
+    "error:<reason>". A failed check never passes silently; it forces human review.
+    """
     qt = set(tokenize(question))
     if not qt:
         return not_found(question)
@@ -33,10 +39,14 @@ def answer(question, index, min_cov=0.5, review_below=0.75, llm=None):
     cov, sent, ch = best
     text, conf = sent, round(min(1.0, cov), 2)
     text, needs_human = compose(question, text)
+    verification = "skipped"
     if needs_human:
         conf = min(conf, 0.5)
-    elif conf >= review_below and not verify(question, sent):
-        conf = min(conf, 0.5)
+    elif conf >= review_below:
+        v = verify_check(question, sent)
+        verification = v["outcome"] + (":" + v["reason"] if v["reason"] else "")
+        if not v["ok"]:
+            conf = min(conf, 0.5)
     if llm is not None:
         out = llm(question, ch["text"])
         if out and out.strip():
@@ -47,4 +57,5 @@ def answer(question, index, min_cov=0.5, review_below=0.75, llm=None):
         "citations": [{"source": ch["source"], "chunk_id": ch["id"], "section": ch.get("section", ""), "passage": ch["text"]}],
         "confidence": conf,
         "needs_review": conf < review_below,
+        "verification": verification,
     }
