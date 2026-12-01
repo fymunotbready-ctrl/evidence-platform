@@ -22,6 +22,22 @@ curl -sS -X POST localhost:8080/api/workspaces \
 ```
 
 Open http://localhost:8080 and sign in with the workspace, username and that password.
+
+### Public demo (opt-in)
+
+For a shareable link, run a dedicated demo deployment with `EP_DEMO=1`:
+
+```bash
+EP_DEMO=1 EP_DATA=/srv/ep-demo python3 -m server.app --port 8080
+```
+
+`/` serves a simple landing page, `/demo` creates a seeded workspace and signs the
+visitor in, and `/app` is the console. The demo tenant is named `demo` and is seeded
+with sample policies and a questionnaire run that has real gaps waiting for review.
+It resets after `EP_DEMO_RESET_HOURS` (default 24); `/demo?reset=1` forces a reset.
+Use a dedicated data directory: enabling demo mode gives anyone who can reach the URL
+a reviewer session for the `demo` workspace. Never point it at real customer data.
+
 Then:
 
 1. **Upload policy documents** (.md .txt .csv .docx .pdf). Answers may only cite them.

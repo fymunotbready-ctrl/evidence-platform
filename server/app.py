@@ -18,7 +18,7 @@ import time
 import uuid
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from core.ingest import SUPPORTED
 from server import auth, backup, ui
@@ -33,6 +33,9 @@ MAX_BODY = 20 * 1024 * 1024
 Q_EXT = (".xlsx", ".docx", ".csv")
 LOCK = threading.Lock()
 LOGLOCK = threading.Lock()
+DEMO_TENANT = "demo"
+DEMO_USER = "demo"
+_DEMO_LOCK = threading.Lock()
 COOKIE = "ep_session"
 MAX_LOG_BYTES = 10 * 1024 * 1024
 STATS = {"requests": 0, "errors": 0, "runs": 0, "answers": 0, "logins": 0,
@@ -50,6 +53,134 @@ def _tlock(tenant):
             lock = threading.RLock()
             _LOCKS[tenant] = lock
         return lock
+
+
+def demo_enabled():
+    """Public demo routes are opt-in: they bypass sign-in for the demo tenant."""
+    return os.environ.get("EP_DEMO", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+_DEMO_POLICIES = {
+    "security_policy.md": """# Encryption
+All customer data is encrypted at rest with AES-256 and in transit with TLS 1.2 or higher.
+
+# Access control
+Access follows least privilege and is reviewed quarterly. Multi-factor authentication is required for all employees and contractors.
+
+# Backups
+Production database backups run daily, are encrypted, and are retained for 30 days.
+
+# Incident response
+Security incidents are triaged within one hour, and affected customers are notified within 72 hours.
+
+# Hosting
+Production is hosted in AWS eu-west-1 in a single-tenant account.
+
+# Vendors
+Subprocessors are reviewed annually and listed on the public trust page.
+""",
+    "access_control.md": """# Accounts
+Accounts are unique to one person. Shared accounts are not permitted.
+
+# Reviews
+Privileged access is reviewed every quarter by the workspace owner.
+
+# Offboarding
+Access is revoked within one business day of an employee leaving the company.
+""",
+}
+
+_DEMO_QUESTIONS = [
+    "Do you encrypt customer data at rest?",
+    "Is multi-factor authentication required for employees?",
+    "How long are backups retained?",
+    "Do you notify customers after a security incident?",
+    "Where is production hosted?",
+    "Do you have a public bug bounty program?",
+    "Are you SOC 2 Type II certified?",
+]
+
+
+def _demo_reset_locked():
+    """Remove the demo tenant. The caller holds _DEMO_LOCK."""
+    auth.delete_sessions_for(root(), DEMO_TENANT)
+    shutil.rmtree(tenant_dir(DEMO_TENANT), ignore_errors=True)
+    shutil.rmtree(os.path.join(_cli.HOME, DEMO_TENANT), ignore_errors=True)
+    try:
+        os.remove(memory._path(DEMO_TENANT))
+    except OSError:
+        pass
+    try:
+        os.remove(auth.users_path(root(), DEMO_TENANT))
+    except OSError:
+        pass
+
+
+def _demo_seed(force=False):
+    """Create a small, repeatable demo tenant with a run waiting for review."""
+    with _DEMO_LOCK:
+        marker = tenant_dir(DEMO_TENANT, "demo_seed.json")
+        if not force and os.path.isfile(marker):
+            try:
+                with open(marker) as f:
+                    meta = json.load(f)
+            except (OSError, ValueError):
+                meta = {}
+            try:
+                hours = float(os.environ.get("EP_DEMO_RESET_HOURS", "24"))
+            except ValueError:
+                hours = 24.0
+            age = time.time() - float(meta.get("seeded_at") or 0)
+            if meta.get("run_id") and (hours <= 0 or age < hours * 3600):
+                return meta["run_id"]
+
+        _demo_reset_locked()
+        user = auth.get_user(root(), DEMO_TENANT, DEMO_USER)
+        if not user:
+            auth.create_user(root(), DEMO_TENANT, DEMO_USER, "reviewer",
+                             "Demo Reviewer", auth.new_password())
+        else:
+            if user.get("disabled"):
+                auth.set_disabled(root(), DEMO_TENANT, DEMO_USER, False)
+            if user.get("role") != "reviewer":
+                auth.set_role(root(), DEMO_TENANT, DEMO_USER, "reviewer")
+        # The demo session is issued directly, so enroll the account to satisfy
+        # the normal MFA gate on reviewer actions.
+        if not auth.mfa_enrolled(root(), DEMO_TENANT, DEMO_USER):
+            secret = auth.mfa_setup(root(), DEMO_TENANT, DEMO_USER)
+            auth.mfa_verify_setup(root(), DEMO_TENANT, DEMO_USER,
+                                  auth.totp_code(secret))
+
+        policy_dir = tenant_dir(DEMO_TENANT, "policies")
+        os.makedirs(policy_dir, exist_ok=True)
+        for name, text in _DEMO_POLICIES.items():
+            with open(os.path.join(policy_dir, name), "w") as f:
+                f.write(text)
+
+        eng = _engine(DEMO_TENANT)
+        for name in sorted(_DEMO_POLICIES):
+            eng.ingest(os.path.join(policy_dir, name))
+        results = []
+        for question in _DEMO_QUESTIONS:
+            result = eng.ask(question)
+            try:
+                from modules.cybersecurity import frameworks as _fw
+                result["frameworks"] = _fw.tag(result["question"], result["answer"])
+            except Exception:
+                result["frameworks"] = []
+            results.append(result)
+
+        run_id = uuid.uuid4().hex
+        rd = tenant_dir(DEMO_TENANT, "runs", run_id)
+        os.makedirs(rd, exist_ok=True)
+        write_answers(os.path.join(rd, "answers.xlsx"), results)
+        with open(os.path.join(rd, "results.json"), "w") as f:
+            json.dump(results, f, default=str)
+        with open(marker, "w") as f:
+            json.dump({"run_id": run_id, "seeded_at": time.time()}, f)
+        eng.audit.append("system", "demo_seed", {"run_id": run_id,
+                                                 "questions": len(results)})
+        return run_id
 
 
 def _allow(srv, key, limit, window=60):
@@ -339,7 +470,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/trust/") or self.path.startswith("/api/trust/"):
             return self._trust(self.path)
 
+        if self.path == "/demo":
+            return self._demo_start()
+        if self.path == "/app":
+            return self._send(200, raw=ui.PAGE.encode(), ctype="text/html; charset=utf-8",
+                              headers={"Content-Security-Policy": ui.CSP})
         if self.path in ("/", "/index.html"):
+            if demo_enabled() and self.path == "/":
+                return self._send(200, raw=ui.LANDING.encode(),
+                                  ctype="text/html; charset=utf-8",
+                                  headers={"Content-Security-Policy": ui.CSP})
             return self._send(200, raw=ui.PAGE.encode(), ctype="text/html; charset=utf-8",
                               headers={"Content-Security-Policy": ui.CSP})
         if self.path == "/ui.js":
@@ -674,7 +814,30 @@ class Handler(BaseHTTPRequestHandler):
 
     def _public(self, user):
         return {"username": user["username"], "name": user["name"],
-                "role": user["role"], "workspace": user["workspace"]}
+                "role": user["role"], "workspace": user["workspace"],
+                "demo": bool(demo_enabled() and user["workspace"] == DEMO_TENANT)}
+
+    def _demo_start(self):
+        """Create or reuse the seeded demo workspace and sign the visitor in."""
+        if not demo_enabled():
+            return self._send(404, {"error": "Not found"})
+        if not _allow(self.server, "demo:" + self._ip(),
+                      int(os.environ.get("EP_RATE_DEMO", "120")), 3600):
+            return self._send(429, {"error": "Too many demo starts; try again later"})
+        query = parse_qs(urlparse(self.path).query)
+        force = str((query.get("reset") or [""])[0]).lower() in ("1", "true", "yes", "on")
+        _demo_seed(force=force)
+        user = auth.get_user(root(), DEMO_TENANT, DEMO_USER)
+        if not user or user.get("disabled"):
+            raise RuntimeError("Demo workspace is unavailable")
+        user = dict(user)
+        user["workspace"] = DEMO_TENANT
+        user["user_id"] = user["id"]
+        ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
+        token = auth.issue_session(root(), user, ttl_hours * 3600)
+        return self._send(303, raw=b"", ctype="text/plain; charset=utf-8", headers={
+            "Location": "/app",
+            "Set-Cookie": self._cookie(token, ttl_hours * 3600)})
 
     def _login(self):
         if (self.headers.get("Origin")

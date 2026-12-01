@@ -13,6 +13,75 @@ CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; "
        "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; "
        "frame-ancestors 'none'")
 
+LANDING = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Evidence Platform - cited security questionnaire answers</title>
+<style>
+:root { --ink:#14171a; --muted:#5b6670; --line:#dfe4e8; --brand:#1f5f8b; --bg:#f7f9fa; --soft:#eef4f8; }
+* { box-sizing:border-box; }
+body { margin:0; font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); }
+a { color:var(--brand); }
+header { max-width:1060px; margin:0 auto; padding:22px 22px 0; display:flex; align-items:center; gap:14px; }
+header strong { font-size:17px; letter-spacing:-.01em; }
+header nav { margin-left:auto; display:flex; gap:18px; font-size:14px; }
+main { max-width:1060px; margin:0 auto; padding:54px 22px 70px; }
+.hero { max-width:760px; }
+.kicker { color:var(--brand); font-size:13px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; margin:0 0 12px; }
+h1 { font-size:clamp(38px,6vw,60px); line-height:1.04; letter-spacing:-.035em; margin:0 0 20px; }
+.lede { font-size:19px; color:var(--muted); max-width:660px; margin:0 0 28px; }
+.cta { display:flex; align-items:center; gap:18px; flex-wrap:wrap; margin:30px 0 14px; }
+.button { display:inline-block; background:var(--brand); color:#fff; text-decoration:none; padding:13px 22px; border-radius:8px; font-weight:650; }
+.button:hover { background:#174b70; }
+.note { color:var(--muted); font-size:13px; margin:0; }
+.grid { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; margin:54px 0 0; }
+.card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:20px; }
+.card h2 { font-size:15px; margin:0 0 8px; }
+.card p { color:var(--muted); font-size:14px; margin:0; }
+.example { margin-top:34px; background:#fff; border:1px solid var(--line); border-radius:10px; padding:22px; }
+.example .q { font-weight:650; margin:0 0 10px; }
+.example .a { border-left:3px solid var(--brand); padding:8px 14px; margin:0 0 10px; }
+.example .cite { color:var(--muted); font-size:13px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+footer { max-width:1060px; margin:0 auto; padding:0 22px 34px; color:var(--muted); font-size:13px; }
+@media (max-width:760px) { .grid { grid-template-columns:1fr; } main { padding-top:36px; } header nav { display:none; } }
+</style>
+</head>
+<body>
+<header>
+  <strong>Evidence Platform</strong>
+  <nav><a href="/demo">Live demo</a><a href="/app">Sign in</a></nav>
+</header>
+<main>
+  <section class="hero">
+    <p class="kicker">Security questionnaire workflow</p>
+    <h1>Answer security questionnaires from your own policies.</h1>
+    <p class="lede">Every draft cites the exact sentence behind it. Anything the documents do not support is held for a named human to review. Nothing is exported until every flagged answer is decided.</p>
+    <div class="cta">
+      <a class="button" href="/demo">Try the live demo</a>
+      <span class="note">No signup. Seeded with sample policies and a questionnaire.</span>
+    </div>
+    <p class="note">The demo workspace is temporary and resets automatically. Do not upload real customer data.</p>
+  </section>
+
+  <section class="grid">
+    <div class="card"><h2>Cited, not guessed</h2><p>Each answer points back to the policy sentence that supports it, so a reviewer can check the source instead of trusting a model.</p></div>
+    <div class="card"><h2>Humans decide the gaps</h2><p>Low-confidence answers and questions with no evidence go to a review queue. The signed-in reviewer is recorded in the audit log.</p></div>
+    <div class="card"><h2>Export only after review</h2><p>Finalizing locks the run. The export cannot drift from the decisions that produced it.</p></div>
+  </section>
+
+  <section class="example">
+    <p class="q">Do you encrypt customer data at rest?</p>
+    <p class="a">All customer data is encrypted at rest with AES-256 and in transit with TLS 1.2 or higher.</p>
+    <p class="cite">source: security_policy.md#1 - confidence 0.91 - cited answer</p>
+  </section>
+</main>
+<footer>Evidence Platform - a working demo, not a certification or an audit opinion.</footer>
+</body>
+</html>
+"""
+
 PAGE = """<!doctype html>
 <html lang="en">
 <head>
@@ -59,6 +128,8 @@ th { color:var(--muted); font-weight:600; font-size:12px; text-transform:upperca
 .badge.ok { background:#e8f4ec; color:var(--ok); }
 .hint { color:var(--muted); font-size:13px; margin:6px 0 0; }
 .pw { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; background:#fff; border:1px dashed var(--line); padding:2px 6px; border-radius:4px; }
+.demo-banner { background:#eef4f8; border:1px solid #cfe0ec; border-radius:8px; padding:10px 12px; font-size:14px; color:#174b70; }
+.demo-banner a { color:var(--brand); }
 [hidden] { display:none !important; }
 </style>
 </head>
@@ -70,6 +141,7 @@ th { color:var(--muted); font-weight:600; font-size:12px; text-transform:upperca
   <button class="ghost small" id="signout" hidden>Sign out</button>
 </header>
 <main>
+  <div class="demo-banner" id="demo-banner" hidden><strong>Demo workspace.</strong> Changes are temporary. <a href="/demo?reset=1">Reset the demo</a>.</div>
   <div class="msg" id="msg"></div>
 
   <section id="login-panel">
@@ -361,6 +433,7 @@ JS = r"""(function () {
     currentRun = null;
     el("who").textContent = "Signed out";
     el("signout").hidden = true;
+    el("demo-banner").hidden = true;
     el("login-panel").hidden = false;
     el("pass").value = "";
     ["team-panel", "account-panel", "pol-panel", "run-panel", "runs-panel", "review-panel",
@@ -374,6 +447,7 @@ JS = r"""(function () {
     me = user;
     el("who").textContent = user.name + " (" + user.role + ") - workspace " + user.workspace;
     el("signout").hidden = false;
+    el("demo-banner").hidden = !user.demo;
     el("login-panel").hidden = true;
     el("account-panel").hidden = false;
     el("account-who").textContent = user.name + " (" + user.username + ", " + user.role +
