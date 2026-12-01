@@ -246,7 +246,9 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if auth.requires_mfa(user["role"]) and not auth.mfa_enrolled(
                 root(), user["workspace"], user["username"]):
-            self._send(403, {"error": "MFA enrollment is required for this role"})
+            self._send(403, {"error": "MFA enrollment is required for this role",
+                             "mfa_required": True, "mfa_setup": "/api/mfa/setup",
+                             "enforcement": auth.mfa_enforcement()})
             return None
         return user
 
@@ -403,7 +405,14 @@ class Handler(BaseHTTPRequestHandler):
             user = self._auth()
             if not user:
                 return self._send(401, {"error": "Sign in first"})
-            return self._send(200, auth.mfa_status(root(), user["workspace"], user["username"]) or {})
+            return self._send(200, auth.mfa_status(root(), user["workspace"],
+                                                   user["username"], user["role"]) or {})
+        if self.path == "/api/mfa/policy":
+            return self._send(200, {
+                "enforcement": auth.mfa_enforcement(),
+                "privileged_roles": list(auth.PRIVILEGED_ROLES),
+                "bootstrap": {"setup": "/api/mfa/setup",
+                              "verify": "/api/mfa/verify"}})
         if self.path == "/api/sessions":
             user = self._auth()
             if not user:
@@ -778,34 +787,22 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"username": username, "disabled": disabled})
 
     def _sessions_revoke(self, user, all_sessions=False):
-        try:
-            body = json.loads(self._body() or b"{}")
-        except ValueError:
-            body = {}
-        if not isinstance(body, dict):
-            body = {}
+        # POST /api/sessions/revoke signs out other sessions; the /revoke-all
+        # alias also ends the caller's session.  One-off revocation is DELETE.
+        keep = None if all_sessions else self._session_digest()
+        count = auth.revoke_sessions(root(), user["workspace"],
+                                     user["username"], keep_digest=keep)
+        return self._send(200, {"revoked": count})
+
+    def _session_digest(self):
         token = self._cookie_token()
         authz = self.headers.get("Authorization", "")
         if authz.startswith("Bearer "):
             token = authz[7:].strip()
-        current_digest = hashlib.sha256(token.encode()).hexdigest() if token else None
-        if all_sessions or body.get("all"):
-            count = auth.revoke_sessions(root(), user["workspace"],
-                                        user["username"], keep_digest=None)
-            return self._send(200, {"revoked": count})
-        target = body.get("session_id") or body.get("id") or body.get("digest")
-        if target:
-            if not auth.revoke_session_digest(root(), target):
-                return self._send(404, {"error": "Session not found"})
-            return self._send(200, {"revoked": 1})
-        # Revoke every session except the caller's when no target is given.
-        count = auth.revoke_sessions(root(), user["workspace"],
-                                    user["username"], keep_digest=current_digest)
-        return self._send(200, {"revoked": count})
+        return hashlib.sha256(token.encode()).hexdigest() if token else None
 
     def _sessions_revoke_one(self, user, digest):
-        sessions = auth.list_sessions(root(), user["workspace"])
-        target = next((s for s in sessions if s["id"] == digest), None)
+        target = auth.get_session(root(), user["workspace"], digest)
         if not target or (target.get("username") != user["username"]
                           and not auth.at_least(user["role"], "admin")):
             return self._send(404, {"error": "Session not found"})
@@ -941,13 +938,8 @@ class Handler(BaseHTTPRequestHandler):
                                   body.get("code") or body.get("mfa_code") or "")
         if not ok:
             return self._send(400, {"error": "Invalid MFA code"})
-        token = self._cookie_token()
-        authz = self.headers.get("Authorization", "")
-        if authz.startswith("Bearer "):
-            token = authz[7:].strip()
-        current_digest = hashlib.sha256(token.encode()).hexdigest() if token else None
         auth.revoke_sessions(root(), user["workspace"], user["username"],
-                            keep_digest=current_digest)
+                            keep_digest=self._session_digest())
         ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
         new_token = auth.issue_session(root(), user, ttl_hours * 3600)
         self._audit(user, "mfa_enabled", {})
@@ -961,13 +953,8 @@ class Handler(BaseHTTPRequestHandler):
                               body.get("code") or body.get("mfa_code") or "")
         if not ok:
             return self._send(400, {"error": "Could not disable MFA (check password and code)"})
-        token = self._cookie_token()
-        authz = self.headers.get("Authorization", "")
-        if authz.startswith("Bearer "):
-            token = authz[7:].strip()
-        current_digest = hashlib.sha256(token.encode()).hexdigest() if token else None
         auth.revoke_sessions(root(), user["workspace"], user["username"],
-                            keep_digest=current_digest)
+                            keep_digest=self._session_digest())
         ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
         new_token = auth.issue_session(root(), user, ttl_hours * 3600)
         self._audit(user, "mfa_disabled", {})
@@ -2168,18 +2155,31 @@ class Handler(BaseHTTPRequestHandler):
                                 "download": f"/api/files/{run_id}/answers.xlsx"})
 
 
+def _maintenance_once():
+    """One snapshot, optional off-host drill, and retention sweep."""
+    if os.environ.get("EP_BACKUP_DISABLE") != "1":
+        path = backup.snapshot(root(),
+                               keep=int(os.environ.get("EP_BACKUP_KEEP", "7")))
+        print("backup written:", os.path.basename(path), file=sys.stderr, flush=True)
+        offhost = os.environ.get("EP_BACKUP_OFFHOST_DIR")
+        if offhost:
+            report = backup.offhost_drill(
+                path, offhost, data_root=root(),
+                keep=int(os.environ.get("EP_BACKUP_OFFHOST_KEEP",
+                                        os.environ.get("EP_BACKUP_KEEP", "7"))))
+            print("off-host drill ok:", os.path.basename(report["offhost_path"]),
+                  file=sys.stderr, flush=True)
+    purged = backup.purge_old_runs(root())
+    if purged:
+        print("retention removed %d run(s)" % len(purged), file=sys.stderr, flush=True)
+
+
 def _maintenance_loop():
-    """Daily snapshot + retention sweep. Failures are logged, never fatal."""
+    """Daily snapshot, off-host drill and retention sweep. Failures are logged."""
     interval = int(os.environ.get("EP_BACKUP_INTERVAL", "86400"))
     while True:
         try:
-            if os.environ.get("EP_BACKUP_DISABLE") != "1":
-                path = backup.snapshot(root(),
-                                       keep=int(os.environ.get("EP_BACKUP_KEEP", "7")))
-                print("backup written:", os.path.basename(path), file=sys.stderr, flush=True)
-            purged = backup.purge_old_runs(root())
-            if purged:
-                print("retention removed %d run(s)" % len(purged), file=sys.stderr, flush=True)
+            _maintenance_once()
         except Exception as e:
             print("maintenance failed:", type(e).__name__, file=sys.stderr, flush=True)
         time.sleep(max(300, interval))

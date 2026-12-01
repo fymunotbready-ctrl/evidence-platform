@@ -65,7 +65,8 @@ the API (`DELETE /api/workspace`).
 - **Backups:** a snapshot of `EP_DATA` (plus the review queue and approved-answer
   memory) is written to `EP_DATA/backups` daily, `EP_BACKUP_KEEP` kept (default 7).
   `python3 -m server.backup backup|list|restore|prune`; restore refuses a non-empty
-  target without `--force`. Round trip is covered by tests.
+  target without `--force`. Set `EP_BACKUP_OFFHOST_DIR` to copy each snapshot to a
+  separate host or mount and drill the copy automatically. Round trip is covered by tests.
 - **Retention:** `EP_RETENTION_DAYS` deletes old runs (`0` keeps everything);
   `python3 -m server.backup prune --days N --dry-run` previews it.
 - **Health:** `GET /api/health` checks the data and engine directories are writable and

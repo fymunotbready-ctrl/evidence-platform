@@ -69,6 +69,15 @@ class AuthTests(unittest.TestCase):
         auth.mfa_verify_setup(self.tmp, name, "owner", auth.totp_code(secret))
         return name, data
 
+    def make_workspace_without_mfa(self, **extra):
+        name = "a-" + uuid.uuid4().hex[:8]
+        code, out, _ = self.req("POST", "/api/workspaces",
+                                json.dumps(dict({"name": name}, **extra)).encode(),
+                                {"X-Admin-Token": "admin-secret",
+                                 "Content-Type": "application/json"})
+        self.assertEqual(code, 201, out)
+        return name, json.loads(out)
+
     def bearer(self, token):
         return {"Authorization": "Bearer " + token}
 
@@ -416,6 +425,38 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(code, 200, body)
         self.assertIsNone(json.loads(body)["user"])
 
+    def test_mfa_enforcement_blocks_until_bootstrap_enrollment(self):
+        ws, data = self.make_workspace_without_mfa()
+        h = self.bearer(data["token"])
+        code, body = self.upload("/api/policies", h,
+                                 [("security.md", b"# Policy\nData is encrypted.\n")])
+        self.assertEqual(code, 403, body)
+        self.assertIn("mfa_required", json.loads(body))
+        code, out = self.post_json("/api/mfa/setup", h, {})
+        self.assertEqual(code, 200, out)
+        secret = json.loads(out)["secret"]
+        code, out = self.post_json("/api/mfa/verify", h,
+                                   {"code": auth.totp_code(secret)})
+        self.assertEqual(code, 200, out)
+        h = self.bearer(json.loads(out)["session"])
+        code, body = self.upload("/api/policies", h,
+                                 [("security.md", b"# Policy\nData is encrypted.\n")])
+        self.assertEqual(code, 200, body)
+
+    def test_mfa_enforcement_can_be_optional(self):
+        old = os.environ.get("EP_MFA_ENFORCEMENT")
+        os.environ["EP_MFA_ENFORCEMENT"] = "optional"
+        try:
+            ws, data = self.make_workspace_without_mfa()
+            code, body = self.upload("/api/policies", self.bearer(data["token"]),
+                                     [("security.md", b"# Policy\nData is encrypted.\n")])
+            self.assertEqual(code, 200, body)
+        finally:
+            if old is None:
+                os.environ.pop("EP_MFA_ENFORCEMENT", None)
+            else:
+                os.environ["EP_MFA_ENFORCEMENT"] = old
+
     def test_mfa_change_keeps_current_session_valid(self):
         ws, data = self.make_workspace()
         res = self.login(ws, "owner", data["password"])
@@ -487,6 +528,44 @@ class BackupTests(unittest.TestCase):
         removed = backup.prune(dest, keep=2)
         self.assertEqual(len(removed), 2)
         self.assertEqual(backup.archives(dest), sorted(paths)[-2:])
+
+    def test_offhost_drill_copies_and_verifies(self):
+        from server import backup
+        path = backup.snapshot(self.data, engine_home="", now=1700000000)
+        remote = os.path.join(self.tmp, "offhost")
+        report = backup.offhost_drill(path, remote, data_root=self.data)
+        self.assertTrue(report["offhost"])
+        self.assertTrue(report["drill_ok"])
+        self.assertTrue(report["checksum_ok"])
+        self.assertEqual(os.path.dirname(report["offhost_path"]), remote)
+        self.assertTrue(os.path.isfile(report["offhost_path"] + ".sha256"))
+
+    def test_offhost_destination_must_be_outside_data(self):
+        from server import backup
+        path = backup.snapshot(self.data, engine_home="", now=1700000000)
+        with self.assertRaises(SystemExit):
+            backup.offhost_drill(path, os.path.join(self.data, "offhost"),
+                                 data_root=self.data)
+
+    def test_maintenance_runs_an_offhost_drill(self):
+        from server import app, backup
+        remote = os.path.join(self.tmp, "offhost-auto")
+        old = {name: os.environ.get(name) for name in
+               ("EP_DATA", "EP_BACKUP_OFFHOST_DIR", "EP_BACKUP_DISABLE")}
+        os.environ["EP_DATA"] = self.data
+        os.environ["EP_BACKUP_OFFHOST_DIR"] = remote
+        os.environ.pop("EP_BACKUP_DISABLE", None)
+        try:
+            app._maintenance_once()
+        finally:
+            for name, value in old.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        found = backup.archives(remote)
+        self.assertEqual(len(found), 1)
+        self.assertTrue(os.path.isfile(found[0] + ".sha256"))
 
     def test_retention_purges_only_old_runs(self):
         from server import backup

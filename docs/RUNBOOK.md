@@ -43,15 +43,27 @@ Automatic: the server writes a snapshot to `EP_DATA/backups` at start-up and eve
 python3 -m server.backup backup --keep 14       # on demand
 python3 -m server.backup list                   # what exists
 python3 -m server.backup check PATH.tar.gz      # validate, writes nothing
+python3 -m server.backup drill PATH.tar.gz      # non-destructive restore drill
 python3 -m server.backup restore PATH.tar.gz    # stop the server first; --force to replace
 ```
+
+Set `EP_BACKUP_OFFHOST_DIR` to a directory on another host or mount to make every
+maintenance pass copy the newest snapshot there and drill the copy:
+
+```bash
+EP_BACKUP_OFFHOST_DIR=/mnt/backup-host/evidence python3 -m server.backup offhost-drill PATH.tar.gz
+```
+
+The destination must be outside `EP_DATA`; the copy and its checksum sidecar are
+written mode 0600. `EP_BACKUP_OFFHOST_KEEP` controls remote retention (defaults to
+`EP_BACKUP_KEEP`).
 
 A restore also brings back the sessions that were live when the snapshot was taken.
 If the restore follows a suspected compromise, reset the affected passwords afterwards
 (which revokes those sessions).
 
-Copy snapshots off the host with your storage tool; snapshots protect against mistakes
-and corruption, not against losing the machine.
+Snapshots protect against mistakes and corruption; the off-host copy is what protects
+against losing the machine. A failed off-host drill is logged as a maintenance failure.
 
 **Restore drill (do this once before onboarding anyone):** run `backup check` on the newest
 archive, stop the service, copy `EP_DATA` aside, restore the archive into an empty

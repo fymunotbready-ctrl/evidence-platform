@@ -379,6 +379,23 @@ def revoke_session(data_root, token):
     return True
 
 
+def get_session(data_root, workspace, digest):
+    """Return one live session in a workspace, without listing every session."""
+    path = os.path.join(data_root, "sessions.json")
+    now = time.time()
+    with LOCK:
+        sessions = _read_json(path, {})
+    s = sessions.get(digest)
+    if not isinstance(s, dict) or s.get("workspace") != workspace:
+        return None
+    if s.get("exp", 0) <= now:
+        return None
+    return {"id": digest, "workspace": s.get("workspace"),
+            "username": s.get("username"), "name": s.get("name"),
+            "role": s.get("role"), "created": s.get("created"),
+            "expires": s.get("exp")}
+
+
 def list_sessions(data_root, workspace=None, username=None):
     path = os.path.join(data_root, "sessions.json")
     now = time.time()
@@ -473,22 +490,44 @@ def mfa_enrolled(data_root, workspace, username):
     return bool(get_mfa_secret(data_root, workspace, username))
 
 
+def mfa_enforcement():
+    """required | optional.  ``optional`` lets privileged users opt in.
+
+    EP_MFA_ENFORCEMENT is the canonical setting.  The boolean-style aliases
+    keep older deployments working while the default stays strict.
+    """
+    raw = (os.environ.get("EP_MFA_ENFORCEMENT")
+           or os.environ.get("EP_MFA_ENFORCE")
+           or os.environ.get("EP_REQUIRE_MFA")
+           or os.environ.get("EP_MFA_REQUIRED") or "required")
+    value = str(raw).strip().lower()
+    if value in ("0", "false", "no", "off", "optional", "disabled", "none"):
+        return "optional"
+    return "required"
+
+
 def requires_mfa(role):
-    return role in PRIVILEGED_ROLES
+    """Whether this role must already be enrolled before privileged actions."""
+    return role in PRIVILEGED_ROLES and mfa_enforcement() == "required"
 
 
-def mfa_status(data_root, workspace, username):
+def mfa_status(data_root, workspace, username, role=None):
     users = _users(data_root, workspace)
     u = users.get(username)
     if not u:
         return None
     n = len(_recovery_hashes(u))
-    return {"enabled": bool(u.get("mfa_enabled")),
-            "has_pending": bool(u.get("mfa_pending_secret")),
-            "has_secret": bool(u.get("mfa_secret")),
-            "recovery_codes": n, "recovery_codes_remaining": n,
-            "recovery_codes_count": n, "backup_codes": n,
-            "backup_codes_remaining": n}
+    out = {"enabled": bool(u.get("mfa_enabled")),
+           "has_pending": bool(u.get("mfa_pending_secret")),
+           "has_secret": bool(u.get("mfa_secret")),
+           "recovery_codes": n, "recovery_codes_remaining": n,
+           "recovery_codes_count": n, "backup_codes": n,
+           "backup_codes_remaining": n,
+           "enforcement": mfa_enforcement(),
+           "bootstrap_available": True}
+    if role is not None:
+        out["required"] = bool(requires_mfa(role) and not out["enabled"])
+    return out
 
 
 def mfa_setup(data_root, workspace, username):

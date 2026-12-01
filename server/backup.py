@@ -192,6 +192,45 @@ def drill(archive, data_root=None):
     return report
 
 
+def offhost_drill(archive, dest_dir=None, data_root=None, keep=None):
+    """Copy one snapshot to an off-host directory and drill that copy.
+
+    The destination is expected to be a separate host, mount or object-store
+    mount.  Copying and verifying the checksum there catches lost sidecars and
+    truncated transfers, not just a good archive on the original disk.
+    """
+    archive = os.path.abspath(archive)
+    dest_dir = os.path.abspath(dest_dir or os.environ.get("EP_BACKUP_OFFHOST_DIR") or "")
+    if not dest_dir:
+        raise SystemExit("off-host drill needs a destination directory")
+    if data_root and _inside(dest_dir, data_root):
+        raise SystemExit("off-host destination must be outside the data directory")
+    sidecar = archive + ".sha256"
+    if not os.path.isfile(sidecar):
+        raise SystemExit("off-host drill needs a checksum sidecar: " + sidecar)
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, os.path.basename(archive))
+    tmp = dest + ".part"
+    shutil.copyfile(archive, tmp)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, dest)
+    shutil.copyfile(sidecar, dest + ".sha256")
+    os.chmod(dest + ".sha256", 0o600)
+    report = drill(dest, data_root)
+    report.update({"offhost": True, "offhost_path": dest, "source": archive})
+    if keep is not None:
+        prune(dest_dir, keep)
+    return report
+
+
+def offhost_drill_latest(data_root=None, dest_dir=None, offhost_dir=None, keep=None):
+    """Drill the newest local snapshot at the configured off-host destination."""
+    found = archives(dest_dir, data_root)
+    if not found:
+        raise SystemExit("no backups to drill")
+    return offhost_drill(found[-1], offhost_dir, data_root, keep)
+
+
 def latest_backup_age(data_root=None, dest_dir=None):
     """Seconds since the newest backup, or None when no backup exists."""
     found = archives(dest_dir, data_root)
@@ -282,7 +321,7 @@ def purge_old_runs(data_root=None, days=None, dry_run=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="server.backup")
-    ap.add_argument("command", choices=["backup", "list", "restore", "prune", "check", "drill", "verify"])
+    ap.add_argument("command", choices=["backup", "list", "restore", "prune", "check", "drill", "offhost-drill", "verify"])
     ap.add_argument("archive", nargs="?")
     ap.add_argument("--data", default=None)
     ap.add_argument("--dest", default=None)
@@ -290,6 +329,7 @@ def main(argv=None):
     ap.add_argument("--days", type=int, default=None)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--offhost", default=None)
     a = ap.parse_args(argv)
     if a.command == "backup":
         print(snapshot(a.data, a.dest, a.keep))
@@ -310,6 +350,11 @@ def main(argv=None):
         if not a.archive:
             raise SystemExit("drill needs an archive path")
         print(json.dumps(drill(a.archive, a.data)))
+    elif a.command == "offhost-drill":
+        if not a.archive:
+            raise SystemExit("offhost-drill needs an archive path")
+        print(json.dumps(offhost_drill(a.archive, a.offhost or a.dest,
+                                       a.data, a.keep)))
     else:
         for tenant, run_id in purge_old_runs(a.data, a.days, a.dry_run):
             print(("would delete " if a.dry_run else "deleted ") + tenant + "/" + run_id)

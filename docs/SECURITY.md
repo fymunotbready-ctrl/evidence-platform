@@ -49,7 +49,7 @@ boundary. Anyone with root on the host can read every workspace.
 | Approval of a no-evidence answer being learned | Not-found approvals are never written to memory (tested) | Other approved answers are learned; edit them instead of approving a wrong draft |
 | Silent AI-check failure | `verify.status` per run, per-answer `verification` in the export, failures clamped to human review | A model that confidently says "yes" to a wrong answer is not caught |
 | Tampering with the audit log | Each entry hashes the previous one; `AuditLog.verify()` detects edits | Deleting the whole file is not detectable without an external copy |
-| Data loss | Daily snapshot to `EP_DATA/backups` (7 kept), retention sweep, documented restore, tested round trip | Snapshots are on the same disk by default; copy them off-host |
+| Data loss | Daily snapshot to `EP_DATA/backups` (7 kept), optional off-host copy and drill, retention sweep, documented restore, tested round trip | Off-host drilling requires `EP_BACKUP_OFFHOST_DIR` pointing at a separate host or mount |
 | Cost or resource exhaustion | Per-IP and per-tenant rate limits; sign-in throttling; upload caps; per-run cleanup on failure | A determined tenant can still spend CPU; a slow model call is serialized per workspace, not globally, but there is no queue |
 
 ## Deliberately not claimed
@@ -59,14 +59,19 @@ boundary. Anyone with root on the host can read every workspace.
   review, not a test by a third party.
 - No vulnerability scanning, WAF, IDS or runtime anomaly detection.
 - TOTP MFA is implemented (enrollment, verification at sign-in, disable with
-  password + code). MFA is required for privileged roles (`admin`, `reviewer`)
-  before protected actions; MFA recovery codes are stored hashed and are
-  one-time use. SSO (trusted-header and OIDC code exchange) and SCIM v2
+  password + code). MFA enforcement is required by default for privileged roles
+  (`admin`, `reviewer`); set `EP_MFA_ENFORCEMENT=optional` to let them opt in.
+  A privileged user who is not enrolled can still bootstrap through
+  `/api/mfa/setup` and `/api/mfa/verify`; protected actions return a
+  `mfa_required` error until enrollment completes. MFA recovery codes are stored
+  hashed and are one-time use. SSO (trusted-header and OIDC code exchange) and SCIM v2
   provisioning are implemented. Password policy enforces length, character-class
   variety and a small common-password denylist.
 - No at-rest encryption of the data directory beyond whatever the host disk provides.
-- Backup snapshots carry a SHA-256 sidecar and support non-destructive restore drills;
-  there is still no formal backup encryption, and snapshots are mode 0600 on the host disk.
+- Backup snapshots carry a SHA-256 sidecar and support non-destructive restore drills.
+  When `EP_BACKUP_OFFHOST_DIR` is set, each maintenance pass copies the newest archive
+  there and drills the copy. There is still no formal backup encryption, and snapshots
+  are mode 0600 on the host disk.
 - No multi-region replication, no tested disaster recovery.
 - No secrets manager: configuration arrives through environment variables.
 
@@ -77,7 +82,8 @@ boundary. Anyone with root on the host can read every workspace.
    `EP_PROXY_HOPS`; confirm `X-Forwarded-Proto: https` reaches the app so cookies are
    `Secure` and HSTS is sent.
 3. Use a 32+ character `EP_ADMIN_TOKEN`, kept in the host's secret store, not in git.
-4. Copy `EP_DATA/backups` off the host after each snapshot.
+4. Set `EP_BACKUP_OFFHOST_DIR` to a separate host or mount so each snapshot is copied
+   off-host and drilled automatically.
 5. Keep `EP_LLM_PROVIDER=off` until a DPA covers the provider, or `local`/`EP_LLM_LOCAL_ONLY=1`.
 6. Watch `/api/health` (503 means the data or engine directory is unwritable) and
    `/api/metrics` as an admin.
