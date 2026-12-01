@@ -35,6 +35,8 @@ LOCK = threading.Lock()
 LOGLOCK = threading.Lock()
 DEMO_TENANT = "demo"
 DEMO_USER = "demo"
+DEMO_MARKER = "demo_seed.json"
+DEMO_MANAGED_BY = "evidence-platform-demo"
 _DEMO_LOCK = threading.Lock()
 COOKIE = "ep_session"
 MAX_LOG_BYTES = 10 * 1024 * 1024
@@ -101,8 +103,44 @@ _DEMO_QUESTIONS = [
 ]
 
 
+def _demo_marker_path():
+    return tenant_dir(DEMO_TENANT, DEMO_MARKER)
+
+
+def _demo_meta():
+    path = _demo_marker_path()
+    try:
+        with open(path) as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _demo_owned():
+    """Only a marker written by demo mode may be reset or replaced."""
+    meta = _demo_meta()
+    if meta.get("managed_by") == DEMO_MANAGED_BY:
+        return True
+    # Adopt markers written before the ownership field was added, but only
+    # when the run they point at actually exists.
+    run_id = meta.get("run_id")
+    if not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id):
+        return False
+    return os.path.isfile(tenant_dir(DEMO_TENANT, "runs", run_id, "results.json"))
+
+
+def _demo_guard():
+    """Refuse to touch a workspace named demo unless demo mode created it."""
+    if os.path.isdir(tenant_dir(DEMO_TENANT)) and not _demo_owned():
+        raise PermissionError(
+            "Workspace 'demo' exists but was not created by demo mode; "
+            "refusing to overwrite it. Use a dedicated EP_DATA directory.")
+
+
 def _demo_reset_locked():
     """Remove the demo tenant. The caller holds _DEMO_LOCK."""
+    _demo_guard()
     auth.delete_sessions_for(root(), DEMO_TENANT)
     shutil.rmtree(tenant_dir(DEMO_TENANT), ignore_errors=True)
     shutil.rmtree(os.path.join(_cli.HOME, DEMO_TENANT), ignore_errors=True)
@@ -119,22 +157,26 @@ def _demo_reset_locked():
 def _demo_seed(force=False):
     """Create a small, repeatable demo tenant with a run waiting for review."""
     with _DEMO_LOCK:
-        marker = tenant_dir(DEMO_TENANT, "demo_seed.json")
+        _demo_guard()
+        marker = _demo_marker_path()
         if not force and os.path.isfile(marker):
-            try:
-                with open(marker) as f:
-                    meta = json.load(f)
-            except (OSError, ValueError):
-                meta = {}
+            meta = _demo_meta()
             try:
                 hours = float(os.environ.get("EP_DEMO_RESET_HOURS", "24"))
             except ValueError:
                 hours = 24.0
             age = time.time() - float(meta.get("seeded_at") or 0)
-            if meta.get("run_id") and (hours <= 0 or age < hours * 3600):
+            if (meta.get("managed_by") == DEMO_MANAGED_BY and meta.get("run_id")
+                    and (hours <= 0 or age < hours * 3600)):
                 return meta["run_id"]
 
         _demo_reset_locked()
+        os.makedirs(tenant_dir(DEMO_TENANT), exist_ok=True)
+        # Claim the workspace before creating files. If seeding fails halfway,
+        # the next request can safely reset its own partial data.
+        with open(marker, "w") as f:
+            json.dump({"managed_by": DEMO_MANAGED_BY, "seeded_at": 0,
+                       "run_id": ""}, f)
         user = auth.get_user(root(), DEMO_TENANT, DEMO_USER)
         if not user:
             auth.create_user(root(), DEMO_TENANT, DEMO_USER, "reviewer",
@@ -177,7 +219,8 @@ def _demo_seed(force=False):
         with open(os.path.join(rd, "results.json"), "w") as f:
             json.dump(results, f, default=str)
         with open(marker, "w") as f:
-            json.dump({"run_id": run_id, "seeded_at": time.time()}, f)
+            json.dump({"managed_by": DEMO_MANAGED_BY, "run_id": run_id,
+                       "seeded_at": time.time()}, f)
         eng.audit.append("system", "demo_seed", {"run_id": run_id,
                                                  "questions": len(results)})
         return run_id

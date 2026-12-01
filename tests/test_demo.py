@@ -99,5 +99,56 @@ class DemoTests(unittest.TestCase):
             os.environ["EP_DEMO"] = "1"
 
 
+class DemoSafetyTests(unittest.TestCase):
+    """Enabling demo mode must never adopt and delete a real workspace named demo."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.old_data = os.environ.get("EP_DATA")
+        os.environ["EP_DATA"] = self.tmp
+
+    def tearDown(self):
+        if self.old_data is None:
+            os.environ.pop("EP_DATA", None)
+        else:
+            os.environ["EP_DATA"] = self.old_data
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_unmanaged_demo_workspace_is_refused_and_kept(self):
+        from server import app, auth
+
+        auth.create_user(self.tmp, "demo", "owner", "admin", "Real Owner")
+        policy_dir = os.path.join(self.tmp, "tenants", "demo", "policies")
+        os.makedirs(policy_dir, exist_ok=True)
+        policy = os.path.join(policy_dir, "real_policy.md")
+        with open(policy, "w") as f:
+            f.write("# Real policy\nDo not delete this.\n")
+
+        with self.assertRaises(PermissionError):
+            app._demo_seed()
+        with self.assertRaises(PermissionError):
+            app._demo_seed(force=True)
+        with self.assertRaises(PermissionError):
+            app._demo_reset_locked()
+
+        self.assertTrue(os.path.isfile(auth.users_path(self.tmp, "demo")))
+        self.assertTrue(os.path.isfile(policy))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "tenants", "demo",
+                                                     app.DEMO_MARKER)))
+
+    def test_legacy_demo_marker_is_adopted(self):
+        from server import app
+
+        run_id = "a" * 32
+        run_dir = os.path.join(self.tmp, "tenants", "demo", "runs", run_id)
+        os.makedirs(run_dir, exist_ok=True)
+        with open(os.path.join(run_dir, "results.json"), "w") as f:
+            f.write("[]")
+        with open(os.path.join(self.tmp, "tenants", "demo", app.DEMO_MARKER), "w") as f:
+            json.dump({"run_id": run_id, "seeded_at": 1}, f)
+
+        app._demo_guard()  # must not raise
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: evidence-platform-demo
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: EP_DEMO
+        value: "1"
+      - key: EP_ADMIN_TOKEN
+        generateValue: true
+      - key: PORT
+        value: "10000"
+      - key: EP_DATA
+        value: /tmp/ep/demo-data
+      - key: EVIDENCE_HOME
+        value: /tmp/ep/demo-engine
+      - key: EP_MEMORY_DIR
+        value: /tmp/ep/demo-memory

@@ -38,6 +38,23 @@ It resets after `EP_DEMO_RESET_HOURS` (default 24); `/demo?reset=1` forces a res
 Use a dedicated data directory: enabling demo mode gives anyone who can reach the URL
 a reviewer session for the `demo` workspace. Never point it at real customer data.
 
+Demo mode only resets a `demo` workspace that it created itself. The workspace carries
+a `demo_seed.json` marker with `managed_by: evidence-platform-demo`; if a workspace
+named `demo` exists without that marker, `/demo` and `?reset=1` refuse with `403` and
+leave the workspace untouched.
+
+### Permanent public demo
+
+[`render.yaml`](render.yaml) is the smallest deploy config: it builds the existing
+Dockerfile as one free Render web service with a generated admin token and no database
+or disk. Merge the branch, then create a Render Blueprint from the repository (or point
+the Blueprint at this branch). The service gets an `onrender.com` HTTPS URL; Render
+routes to the port in `PORT`.
+
+Demo data is intentionally disposable: with no disk, a restart re-seeds `/demo` on the
+next visit. Free Render services sleep when idle, so the first visit can take a few
+seconds; change `plan` to `starter` for always-on.
+
 Then:
 
 1. **Upload policy documents** (.md .txt .csv .docx .pdf). Answers may only cite them.
