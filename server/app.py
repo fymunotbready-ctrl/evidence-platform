@@ -941,12 +941,18 @@ class Handler(BaseHTTPRequestHandler):
                                   body.get("code") or body.get("mfa_code") or "")
         if not ok:
             return self._send(400, {"error": "Invalid MFA code"})
-        auth.delete_sessions_for(root(), user["workspace"], username=user["username"])
+        token = self._cookie_token()
+        authz = self.headers.get("Authorization", "")
+        if authz.startswith("Bearer "):
+            token = authz[7:].strip()
+        current_digest = hashlib.sha256(token.encode()).hexdigest() if token else None
+        auth.revoke_sessions(root(), user["workspace"], user["username"],
+                            keep_digest=current_digest)
         ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
-        token = auth.issue_session(root(), user, ttl_hours * 3600)
+        new_token = auth.issue_session(root(), user, ttl_hours * 3600)
         self._audit(user, "mfa_enabled", {})
-        return self._send(200, {"enabled": True, "session": token}, headers={
-            "Set-Cookie": self._cookie(token, ttl_hours * 3600)})
+        return self._send(200, {"enabled": True, "session": new_token}, headers={
+            "Set-Cookie": self._cookie(new_token, ttl_hours * 3600)})
 
     def _mfa_disable(self, user):
         body = json.loads(self._body() or b"{}")
@@ -955,12 +961,18 @@ class Handler(BaseHTTPRequestHandler):
                               body.get("code") or body.get("mfa_code") or "")
         if not ok:
             return self._send(400, {"error": "Could not disable MFA (check password and code)"})
-        auth.delete_sessions_for(root(), user["workspace"], username=user["username"])
+        token = self._cookie_token()
+        authz = self.headers.get("Authorization", "")
+        if authz.startswith("Bearer "):
+            token = authz[7:].strip()
+        current_digest = hashlib.sha256(token.encode()).hexdigest() if token else None
+        auth.revoke_sessions(root(), user["workspace"], user["username"],
+                            keep_digest=current_digest)
         ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
-        token = auth.issue_session(root(), user, ttl_hours * 3600)
+        new_token = auth.issue_session(root(), user, ttl_hours * 3600)
         self._audit(user, "mfa_disabled", {})
-        return self._send(200, {"disabled": True, "session": token}, headers={
-            "Set-Cookie": self._cookie(token, ttl_hours * 3600)})
+        return self._send(200, {"disabled": True, "session": new_token}, headers={
+            "Set-Cookie": self._cookie(new_token, ttl_hours * 3600)})
 
     def _mfa_recovery_generate(self, user):
         ip = self._ip()

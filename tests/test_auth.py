@@ -1,4 +1,4 @@
-import json, os, shutil, tempfile, threading, unittest, urllib.error, urllib.request, uuid
+import hashlib, json, os, shutil, tempfile, threading, unittest, urllib.error, urllib.request, uuid
 from modules.cybersecurity import cli, memory
 from server import auth
 
@@ -388,6 +388,45 @@ class AuthTests(unittest.TestCase):
                                  {"Origin": "https://evil.example",
                                   "Content-Type": "application/json"})
         self.assertEqual(code, 403, body)
+
+
+    # --- sessions -----------------------------------------------------------
+    def test_sessions_list_revoke_one_and_revoke_all(self):
+        ws, data = self.make_workspace()
+        first = self.login(ws, "owner", data["password"])
+        second = self.login(ws, "owner", data["password"])
+        h = self.bearer(first["session"])
+        code, body, _ = self.req("GET", "/api/sessions", headers=h)
+        self.assertEqual(code, 200, body)
+        sessions = json.loads(body)["sessions"]
+        self.assertGreaterEqual(len(sessions), 2)
+        second_digest = hashlib.sha256(second["session"].encode()).hexdigest()
+        code, body, _ = self.req("DELETE", "/api/sessions/" + second_digest, headers=h)
+        self.assertEqual(code, 200, body)
+        code, body, _ = self.req("GET", "/api/me", headers=self.bearer(second["session"]))
+        self.assertEqual(code, 200, body)
+        self.assertIsNone(json.loads(body)["user"])
+        code, body = self.post_json("/api/sessions/revoke", h, {})
+        self.assertEqual(code, 200, body)
+        code, body, _ = self.req("GET", "/api/me", headers=h)
+        self.assertEqual(code, 200, body)
+        code, body = self.post_json("/api/sessions/revoke-all", h, {})
+        self.assertEqual(code, 200, body)
+        code, body, _ = self.req("GET", "/api/me", headers=h)
+        self.assertEqual(code, 200, body)
+        self.assertIsNone(json.loads(body)["user"])
+
+    def test_mfa_change_keeps_current_session_valid(self):
+        ws, data = self.make_workspace()
+        res = self.login(ws, "owner", data["password"])
+        h = self.bearer(res["session"])
+        secret = auth.get_mfa_secret(self.tmp, ws, "owner")
+        totp = auth.totp_code(secret)
+        code, body = self.post_json("/api/mfa/disable", h,
+                                    {"password": data["password"], "code": totp})
+        self.assertEqual(code, 200, body)
+        code, body, _ = self.req("GET", "/api/me", headers=h)
+        self.assertEqual(code, 200, body)
 
 
 class BackupTests(unittest.TestCase):
