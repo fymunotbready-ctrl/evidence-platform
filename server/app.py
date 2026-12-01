@@ -806,9 +806,9 @@ class Handler(BaseHTTPRequestHandler):
     def _sessions_revoke_one(self, user, digest):
         sessions = auth.list_sessions(root(), user["workspace"])
         target = next((s for s in sessions if s["id"] == digest), None)
-        if not target or target.get("username") != user["username"]:
-            if not auth.at_least(user["role"], "admin"):
-                return self._send(404, {"error": "Session not found"})
+        if not target or (target.get("username") != user["username"]
+                          and not auth.at_least(user["role"], "admin")):
+            return self._send(404, {"error": "Session not found"})
         if not auth.revoke_session_digest(root(), digest):
             return self._send(404, {"error": "Session not found"})
         return self._send(200, {"revoked": 1})
