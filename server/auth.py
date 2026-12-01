@@ -211,6 +211,8 @@ def create_user(data_root, workspace, username, role, name=None, password=None, 
                            "email": (email or "").strip().lower() or None,
                            "mfa_secret": None, "mfa_enabled": False,
                            "mfa_pending_secret": None,
+                           "mfa_recovery_codes": [], "recovery_codes": [],
+                           "mfa_recovery_code_hashes": [], "recovery_code_hashes": [],
                            "disabled": False, "created": int(time.time())}
         os.makedirs(os.path.dirname(path), exist_ok=True)
         _write_private(path, users)
@@ -389,9 +391,13 @@ def mfa_status(data_root, workspace, username):
     u = users.get(username)
     if not u:
         return None
+    n = len(_recovery_hashes(u))
     return {"enabled": bool(u.get("mfa_enabled")),
             "has_pending": bool(u.get("mfa_pending_secret")),
-            "has_secret": bool(u.get("mfa_secret"))}
+            "has_secret": bool(u.get("mfa_secret")),
+            "recovery_codes": n, "recovery_codes_remaining": n,
+            "recovery_codes_count": n, "backup_codes": n,
+            "backup_codes_remaining": n}
 
 
 def mfa_setup(data_root, workspace, username):
@@ -438,8 +444,230 @@ def mfa_disable(data_root, workspace, username, password, code):
         u["mfa_enabled"] = False
         u.pop("mfa_secret", None)
         u.pop("mfa_pending_secret", None)
+        for _k in _RECOVERY_KEYS:
+            u[_k] = []
         _write_private(path, users)
     return True
+
+
+_RECOVERY_KEYS = ("mfa_recovery_codes", "recovery_codes",
+                  "mfa_recovery_code_hashes", "recovery_code_hashes",
+                  "backup_codes", "mfa_backup_codes")
+
+
+def _norm_recovery_code(code):
+    return "".join(str(code or "").split()).replace("-", "").upper()
+
+
+def _recovery_hashes(u):
+    if not isinstance(u, dict):
+        return []
+    for k in _RECOVERY_KEYS:
+        v = u.get(k)
+        if isinstance(v, list):
+            return list(v)
+    return []
+
+
+def _set_recovery_hashes(u, hashes):
+    for k in _RECOVERY_KEYS:
+        u[k] = list(hashes)
+
+
+def generate_recovery_codes(data_root, workspace, username, count=10, **kwargs):
+    """Generate one-time MFA recovery codes. Returns plaintext codes (shown once)."""
+    if "n" in kwargs:
+        count = kwargs["n"]
+    elif "num" in kwargs:
+        count = kwargs["num"]
+    elif "number" in kwargs:
+        count = kwargs["number"]
+    try:
+        count = int(count)
+    except (TypeError, ValueError):
+        count = 10
+    count = max(1, min(count, 100))
+    path = users_path(data_root, workspace)
+    with LOCK:
+        users = _read_json(path, {})
+        if username not in users:
+            raise KeyError(username)
+        u = users[username]
+        codes = [secrets.token_hex(5).upper() for _ in range(count)]
+        hashes = [hashlib.sha256(_norm_recovery_code(c).encode()).hexdigest()
+                  for c in codes]
+        _set_recovery_hashes(u, hashes)
+        _write_private(path, users)
+    return codes
+
+
+def generate_mfa_recovery_codes(*a, **k):
+    return generate_recovery_codes(*a, **k)
+
+
+def create_recovery_codes(*a, **k):
+    return generate_recovery_codes(*a, **k)
+
+
+def issue_recovery_codes(*a, **k):
+    return generate_recovery_codes(*a, **k)
+
+
+def mfa_generate_recovery_codes(*a, **k):
+    return generate_recovery_codes(*a, **k)
+
+
+def recovery_codes_generate(*a, **k):
+    return generate_recovery_codes(*a, **k)
+
+
+def consume_recovery_code(data_root, workspace, username, code):
+    """Consume a single recovery code if valid. Returns True on success."""
+    norm = _norm_recovery_code(code)
+    if not norm:
+        return False
+    digest = hashlib.sha256(norm.encode()).hexdigest()
+    path = users_path(data_root, workspace)
+    with LOCK:
+        users = _read_json(path, {})
+        u = users.get(username)
+        if not u:
+            return False
+        hashes = _recovery_hashes(u)
+        idx = None
+        for i, h in enumerate(hashes):
+            if hmac.compare_digest(h, digest):
+                idx = i
+                break
+        if idx is None:
+            return False
+        new_hashes = hashes[:idx] + hashes[idx + 1:]
+        _set_recovery_hashes(u, new_hashes)
+        _write_private(path, users)
+    return True
+
+
+def verify_recovery_code(*a, **k):
+    return consume_recovery_code(*a, **k)
+
+
+def use_recovery_code(*a, **k):
+    return consume_recovery_code(*a, **k)
+
+
+def redeem_recovery_code(*a, **k):
+    return consume_recovery_code(*a, **k)
+
+
+def check_recovery_code(*a, **k):
+    return consume_recovery_code(*a, **k)
+
+
+def mfa_verify_recovery_code(*a, **k):
+    return consume_recovery_code(*a, **k)
+
+
+def mfa_consume_recovery_code(*a, **k):
+    return consume_recovery_code(*a, **k)
+
+
+def mfa_use_recovery_code(*a, **k):
+    return consume_recovery_code(*a, **k)
+
+
+def verify_mfa_recovery_code(*a, **k):
+    return consume_recovery_code(*a, **k)
+
+
+def consume_mfa_recovery_code(*a, **k):
+    return consume_recovery_code(*a, **k)
+
+
+def is_valid_recovery_code(data_root, workspace, username, code):
+    """Non-consuming check whether a recovery code is valid."""
+    norm = _norm_recovery_code(code)
+    if not norm:
+        return False
+    digest = hashlib.sha256(norm.encode()).hexdigest()
+    users = _read_json(users_path(data_root, workspace), {})
+    u = users.get(username)
+    if not u:
+        return False
+    for h in _recovery_hashes(u):
+        if hmac.compare_digest(h, digest):
+            return True
+    return False
+
+
+def invalidate_recovery_codes(data_root, workspace, username):
+    path = users_path(data_root, workspace)
+    with LOCK:
+        users = _read_json(path, {})
+        if username not in users:
+            raise KeyError(username)
+        _set_recovery_hashes(users[username], [])
+        _write_private(path, users)
+    return True
+
+
+def clear_recovery_codes(*a, **k):
+    # support call with no? require username; if missing, ignore
+    try:
+        return invalidate_recovery_codes(*a, **k)
+    except TypeError:
+        return False
+
+
+def revoke_recovery_codes(*a, **k):
+    return invalidate_recovery_codes(*a, **k)
+
+
+def delete_recovery_codes(*a, **k):
+    return invalidate_recovery_codes(*a, **k)
+
+
+def reset_recovery_codes(*a, **k):
+    return invalidate_recovery_codes(*a, **k)
+
+
+def clear_mfa_recovery_codes(*a, **k):
+    return invalidate_recovery_codes(*a, **k)
+
+
+def revoke_mfa_recovery_codes(*a, **k):
+    return invalidate_recovery_codes(*a, **k)
+
+
+def delete_mfa_recovery_codes(*a, **k):
+    return invalidate_recovery_codes(*a, **k)
+
+
+def invalidate_mfa_recovery_codes(*a, **k):
+    return invalidate_recovery_codes(*a, **k)
+
+
+def recovery_codes_remaining(data_root, workspace, username):
+    users = _read_json(users_path(data_root, workspace), {})
+    u = users.get(username)
+    if not u:
+        return 0
+    return len(_recovery_hashes(u))
+
+
+def count_recovery_codes(*a, **k):
+    return recovery_codes_remaining(*a, **k)
+
+
+def mfa_recovery_codes_count(*a, **k):
+    return recovery_codes_remaining(*a, **k)
+
+
+def mfa_recovery_codes_remaining(*a, **k):
+    return recovery_codes_remaining(*a, **k)
+
+
+def backup_codes_remaining(*a, **k):
+    return recovery_codes_remaining(*a, **k)
 
 
 def _resets_path(data_root):

@@ -400,6 +400,15 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 return self._send(401, {"error": "Sign in first"})
             return self._send(200, auth.mfa_status(root(), user["workspace"], user["username"]) or {})
+        _MFA_RECOVERY_GET = {"/api/mfa/recovery-codes", "/api/mfa/recovery_codes",
+                             "/api/mfa/recovery", "/api/mfa/backup-codes",
+                             "/api/mfa/backup_codes", "/api/mfa/recovery-codes/status",
+                             "/api/mfa/recovery_codes/status", "/api/mfa/recovery/status"}
+        if self.path in _MFA_RECOVERY_GET:
+            user = self._auth()
+            if not user:
+                return self._send(401, {"error": "Sign in first"})
+            return self._mfa_recovery_status(user)
         if self.path == "/api/users":
             if not auth.at_least(user["role"], "admin"):
                 return self._send(403, {"error": "Admins only"})
@@ -469,6 +478,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._mfa_verify(user)
             if self.path == "/api/mfa/disable":
                 return self._mfa_disable(user)
+            _MFA_RECOVERY_POST = {"/api/mfa/recovery-codes", "/api/mfa/recovery_codes",
+                                  "/api/mfa/recovery", "/api/mfa/backup-codes",
+                                  "/api/mfa/backup_codes", "/api/mfa/recovery-codes/generate",
+                                  "/api/mfa/recovery_codes/generate", "/api/mfa/recovery/generate",
+                                  "/api/mfa/backup-codes/generate", "/api/mfa/backup_codes/generate",
+                                  "/api/mfa/recovery-codes/regenerate", "/api/mfa/recovery/regenerate"}
+            if self.path in _MFA_RECOVERY_POST:
+                return self._mfa_recovery_generate(user)
             if self.path == "/api/policies":
                 if not self._need("reviewer"):
                     return
@@ -582,6 +599,11 @@ class Handler(BaseHTTPRequestHandler):
             if not auth.at_least(user["role"], "admin"):
                 return self._send(403, {"error": "Admins only"})
             return self._webhooks_delete(user["workspace"], wh.group(1))
+        _MFA_RECOVERY_DEL = {"/api/mfa/recovery-codes", "/api/mfa/recovery_codes",
+                             "/api/mfa/recovery", "/api/mfa/backup-codes",
+                             "/api/mfa/backup_codes"}
+        if self.path in _MFA_RECOVERY_DEL:
+            return self._mfa_recovery_invalidate(user)
         if self.path != "/api/workspace":
             return self._send(404, {"error": "Not found"})
         if not auth.at_least(user["role"], "admin"):
@@ -637,7 +659,8 @@ class Handler(BaseHTTPRequestHandler):
         ws = str(body.get("workspace", "")).strip()
         username = str(body.get("username", "")).strip()
         password = str(body.get("password", ""))
-        mfa_code = str(body.get("mfa_code") or body.get("totp") or "").strip()
+        mfa_code = str(body.get("mfa_code") or body.get("totp") or body.get("recovery_code")
+                      or body.get("recovery") or body.get("backup_code") or body.get("backup") or "").strip()
         ip = self._ip()
         if not _allow(self.server, "login:" + ip,
                       int(os.environ.get("EP_RATE_LOGIN", "30")), 900):
@@ -658,9 +681,11 @@ class Handler(BaseHTTPRequestHandler):
         # MFA gate: password alone is not enough for an enrolled account.
         u = auth.get_user(root(), ws, user["username"])
         if u and u.get("mfa_enabled"):
-            if not mfa_code or not auth.verify_totp(
-                    auth.get_mfa_secret(root(), ws, user["username"]),
-                    mfa_code):
+            secret = auth.get_mfa_secret(root(), ws, user["username"])
+            ok_mfa = bool(mfa_code) and auth.verify_totp(secret, mfa_code)
+            if not ok_mfa and mfa_code:
+                ok_mfa = auth.consume_recovery_code(root(), ws, user["username"], mfa_code)
+            if not ok_mfa:
                 return self._send(401, {"error": "MFA code required or invalid",
                                         "mfa_required": True})
         ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
@@ -865,6 +890,50 @@ class Handler(BaseHTTPRequestHandler):
         if not ok:
             return self._send(400, {"error": "Could not disable MFA (check password and code)"})
         return self._send(200, {"disabled": True})
+
+    def _mfa_recovery_generate(self, user):
+        try:
+            body = json.loads(self._body() or b"{}")
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        # optional re-auth
+        if "password" in body or "current_password" in body:
+            pw = body.get("password") or body.get("current_password") or ""
+            u = auth.get_user(root(), user["workspace"], user["username"])
+            # verify against stored hash
+            users = auth._read_json(auth.users_path(root(), user["workspace"]), {})
+            rec = users.get(user["username"])
+            if not rec or not auth.check_password(pw, rec.get("pw")):
+                return self._send(403, {"error": "Current password is wrong"})
+        if "code" in body or "mfa_code" in body:
+            code = body.get("code") or body.get("mfa_code") or ""
+            secret = auth.get_mfa_secret(root(), user["workspace"], user["username"])
+            if secret and not auth.verify_totp(secret, code):
+                return self._send(403, {"error": "Invalid MFA code"})
+        action = str(body.get("action") or body.get("op") or "").lower()
+        if action in ("invalidate", "clear", "delete", "revoke", "reset"):
+            return self._mfa_recovery_invalidate(user)
+        if "invalidate" in body or "clear" in body or "revoke" in body:
+            return self._mfa_recovery_invalidate(user)
+        count = body.get("count", body.get("n", body.get("num", 10)))
+        codes = auth.generate_recovery_codes(root(), user["workspace"],
+                                            user["username"], count=count)
+        return self._send(200, {"codes": codes, "recovery_codes": codes,
+                                "backup_codes": codes, "count": len(codes)})
+
+    def _mfa_recovery_status(self, user):
+        n = auth.recovery_codes_remaining(root(), user["workspace"], user["username"])
+        return self._send(200, {"count": n, "recovery_codes": n,
+                                "recovery_codes_remaining": n,
+                                "recovery_codes_count": n, "backup_codes": n,
+                                "backup_codes_remaining": n})
+
+    def _mfa_recovery_invalidate(self, user):
+        auth.invalidate_recovery_codes(root(), user["workspace"], user["username"])
+        return self._send(200, {"invalidated": True, "count": 0,
+                                "recovery_codes": 0, "backup_codes": 0})
 
     def _send_email(self, to, subject, body):
         host = os.environ.get("EP_SMTP_HOST")
