@@ -470,13 +470,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/trust/") or self.path.startswith("/api/trust/"):
             return self._trust(self.path)
 
-        if self.path == "/demo":
+        route = self.path.split("?", 1)[0]
+        if route == "/demo":
             return self._demo_start()
-        if self.path == "/app":
+        if route == "/app":
             return self._send(200, raw=ui.PAGE.encode(), ctype="text/html; charset=utf-8",
                               headers={"Content-Security-Policy": ui.CSP})
-        if self.path in ("/", "/index.html"):
-            if demo_enabled() and self.path == "/":
+        if route in ("/", "/index.html"):
+            if demo_enabled() and route == "/":
                 return self._send(200, raw=ui.LANDING.encode(),
                                   ctype="text/html; charset=utf-8",
                                   headers={"Content-Security-Policy": ui.CSP})

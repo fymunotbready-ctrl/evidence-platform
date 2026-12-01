@@ -84,6 +84,12 @@ class DemoTests(unittest.TestCase):
         self.assertGreaterEqual(review["pending"], 1)
         self.assertGreaterEqual(len(review["items"]), 1)
 
+    def test_demo_reset_query_is_understood(self):
+        opener = self.opener()
+        status, body, _, final_url = self.req(opener, "/demo?reset=1")
+        self.assertEqual(status, 200, body)
+        self.assertTrue(final_url.endswith("/app"), final_url)
+
     def test_demo_route_is_disabled_without_the_flag(self):
         os.environ["EP_DEMO"] = "0"
         try:
