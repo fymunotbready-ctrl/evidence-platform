@@ -55,9 +55,9 @@ footer { max-width:1060px; margin:0 auto; padding:0 22px 34px; color:var(--muted
 </header>
 <main>
   <section class="hero">
-    <p class="kicker">Security questionnaire workflow</p>
-    <h1>Answer security questionnaires from your own policies.</h1>
-    <p class="lede">Every draft cites the exact sentence behind it. Anything the documents do not support is held for a named human to review. Nothing is exported until every flagged answer is decided.</p>
+    <p class="kicker">Vertical AI workflow automation</p>
+    <h1>Run security questionnaires on an evidence-backed agent.</h1>
+    <p class="lede">The agent plans each question, retrieves the policy passage, drafts a cited answer, checks it, and routes unsupported gaps to a human. Configure an LLM for grounded drafting; without one it falls back to extractive evidence.</p>
     <div class="cta">
       <a class="button" href="/demo">Try the live demo</a>
       <span class="note">No signup. Seeded with sample policies and a questionnaire.</span>
@@ -328,7 +328,9 @@ th { color:var(--muted); font-weight:600; font-size:12px; text-transform:upperca
     <div class="row" id="run-start-row">
       <div><label for="qfile">Questionnaire (.xlsx .docx .csv)</label><input type="file" id="qfile"></div>
       <button id="run-start">Run</button>
+      <button id="run-agent" class="ghost">Run agent</button>
     </div>
+    <p class="hint">The agent pipeline is plan &rarr; retrieve &rarr; draft &rarr; critique &rarr; route. It uses the workspace LLM config when set and otherwise falls back to cited extractive answers.</p>
     <div id="last-run" class="buttons"></div>
   </section>
 
@@ -736,6 +738,13 @@ JS = r"""(function () {
     badge.className = "badge" + (run.verify_failed ? " bad" : (checked ? " ok" : ""));
     badge.textContent = run.verify_failed ? run.verify_failed + " failed" : (checked ? "ok" : "off");
     check.appendChild(badge);
+    if (run.agent) {
+      var agentBadge = document.createElement("span");
+      agentBadge.className = "badge";
+      agentBadge.textContent = "agent";
+      agentBadge.style.marginLeft = "6px";
+      check.appendChild(agentBadge);
+    }
     var acts = document.createElement("td");
     acts.className = "buttons";
     if (run.needs_review) { acts.appendChild(button("Review", "review", run.run_id)); }
@@ -760,16 +769,21 @@ JS = r"""(function () {
     }).catch(showErr);
   }
 
-  function startRun() {
+  function startRun(agent) {
     var f = el("qfile").files[0];
     if (!f) { return show("Choose a questionnaire file first.", "warn"); }
     var fd = new FormData();
     fd.append("file", f, f.name);
-    show("Answering " + f.name + "...", "");
-    api("/api/questionnaires", { method: "POST", body: fd }).then(function (res) {
+    var endpoint = agent ? "/api/agent/questionnaires" : "/api/questionnaires";
+    show(agent ? "Agent is planning and drafting " + f.name + "..." : "Answering " + f.name + "...", "");
+    api(endpoint, { method: "POST", body: fd }).then(function (res) {
       var v = res.verify || {};
       var line = res.questions + " questions: " + res.answered + " answered with a citation, " +
                  res.needs_review + " need human review.";
+      if (res.agent) {
+        line = "Agent: " + res.agent.auto + " auto-answered, " + res.agent.review +
+               " routed to review. " + line;
+      }
       if (v.status === "failed") {
         var reasons = Object.keys(v.failures || {}).join(", ") || v.error || "unknown";
         show(line + " AI check FAILED (" + reasons + "). No answer was passed by a failed check.", "bad");
@@ -816,6 +830,13 @@ JS = r"""(function () {
                        ((it.sources && it.sources.length) ? it.sources.join(", ") : "none") +
                        " - status: " + it.status + (it.reviewer ? " by " + it.reviewer : "");
     box.appendChild(meta);
+    if (it.agent) {
+      var agentMeta = document.createElement("div");
+      agentMeta.className = "meta";
+      agentMeta.textContent = "Agent route: " + (it.automation || "review") +
+                             " - " + (it.agent.reason || "no reason recorded");
+      box.appendChild(agentMeta);
+    }
     if (locked || !canReview()) { return box; }
     var ta = document.createElement("textarea");
     ta.value = it.status === "edited" && it.final_answer ? it.final_answer : (it.suggested_answer || "");
@@ -1170,7 +1191,8 @@ JS = r"""(function () {
     el("audit-dl").addEventListener("click", downloadAudit);
     el("signout").addEventListener("click", logout);
     el("pol-upload").addEventListener("click", uploadPolicies);
-    el("run-start").addEventListener("click", startRun);
+    el("run-start").addEventListener("click", function () { startRun(false); });
+    if (el("run-agent")) { el("run-agent").addEventListener("click", function () { startRun(true); }); }
     el("nadd").addEventListener("click", addUser);
     el("signup-form").addEventListener("submit", function (ev) { ev.preventDefault(); signup(); });
     el("llm-save").addEventListener("click", saveLlm);

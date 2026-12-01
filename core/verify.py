@@ -166,7 +166,7 @@ def _backoff(attempt, retry_after=None):
     return float(min(30, 2 * (2 ** (attempt - 1))))
 
 
-def _http_call(prompt):
+def _http_call(prompt, max_tokens=None):
     """Call the configured OpenAI-compatible endpoint. Raises VerifyUnavailable
     with a reason and HTTP status; retries only transient failures."""
     ov = _override()
@@ -177,7 +177,7 @@ def _http_call(prompt):
     key = ov.get("key") or os.environ.get("EP_LLM_KEY", "")
     payload = {"model": model,
                "messages": [{"role": "user", "content": prompt}],
-               "max_tokens": int(os.environ.get("EP_LLM_MAX_TOKENS", "400")),
+               "max_tokens": int(max_tokens or os.environ.get("EP_LLM_MAX_TOKENS", "400")),
                "temperature": 0}
     if os.environ.get("EP_LLM_REASONING"):
         payload["reasoning_effort"] = os.environ["EP_LLM_REASONING"]
@@ -228,6 +228,36 @@ def _mock_call(prompt):
     if not q:
         return "NO"
     return "YES" if len(q & e) / len(q) >= 0.5 else "NO"
+
+
+def _mock_complete(prompt):
+    """Deterministic stand-in for a drafting call, used only by mock mode."""
+    m = re.search(r"Question:\s*(.*?)\nEvidence:\s*(.*?)(?:\n|$)", prompt, re.S)
+    if not m:
+        return ""
+    def words(text):
+        return {w for w in re.findall(r"[a-z0-9']+", text.lower())
+                if len(w) >= 3 and w not in STOPWORDS}
+    q, e = words(m.group(1)), words(m.group(2))
+    if q and len(q & e) / len(q) >= 0.5:
+        return m.group(2).strip()
+    return ""
+
+
+def complete(prompt, max_tokens=None):
+    """Generic OpenAI-compatible completion for the questionnaire agent.
+
+    Verification uses its own YES/NO prompt and parse path; this is only for
+    drafting. It obeys the same provider, local-only and URL checks.
+    """
+    info = provider()
+    if info["error"]:
+        raise VerifyUnavailable(info["error"], 0)
+    if info["effective"] == "off":
+        return ""
+    if info["effective"] == "mock":
+        return _mock_complete(prompt)
+    return _http_call(prompt, max_tokens=max_tokens)
 
 
 def parse(out):

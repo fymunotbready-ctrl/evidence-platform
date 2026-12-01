@@ -20,6 +20,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from core import agent as _agent_mod
 from core.ingest import SUPPORTED
 from server import auth, backup, ui
 from modules.cybersecurity import memory
@@ -745,6 +746,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._need("admin"):
                     return
                 return self._webhooks_create(self._tenant())
+            if self.path == "/api/agent/questionnaires":
+                if not self._need("reviewer"):
+                    return
+                return self._run(t, agent=True)
             if self.path == "/api/questionnaires":
                 if not self._need("reviewer"):
                     return
@@ -2031,6 +2036,8 @@ class Handler(BaseHTTPRequestHandler):
                         "suggested_answer": r.get("answer"),
                         "confidence": r.get("confidence"),
                         "sources": [c.get("chunk_id") for c in r.get("citations", [])],
+                        "agent": r.get("agent"),
+                        "automation": r.get("automation"),
                         "status": q.get("status", "pending"),
                         "reviewer": q.get("reviewer"),
                         "final_answer": q.get("final_answer")})
@@ -2270,6 +2277,7 @@ class Handler(BaseHTTPRequestHandler):
                 age_days = (time.time() - os.path.getmtime(rp)) / 86400.0
                 entries.append({"run_id": rid, "created": os.path.getmtime(rp),
                                 "questions": len(results),
+                                "agent": any(isinstance(r.get("agent"), dict) for r in results),
                                 "needs_review": sum(1 for r in results if r.get("needs_review")),
                                 "verify_failed": sum(1 for r in results if str(r.get("verification", ""))
                                                      .startswith(("fail:", "error:"))),
@@ -2285,7 +2293,25 @@ class Handler(BaseHTTPRequestHandler):
                                 "ai_check": {"provider": info["effective"], "mode": info["mode"],
                                              "local_only": info["local_only"], "error": info["error"]}})
 
-    def _run(self, t):
+    def _agent_llm(self, question, passage):
+        prompt = ("You draft answers for security questionnaires.\n"
+                  "Use ONLY the evidence below. Do not add facts, promises or scope.\n"
+                  "If the evidence does not fully answer the question, reply exactly NOT_SUPPORTED.\n"
+                  "Question: %s\nEvidence: %s\n"
+                  "Write one or two concise sentences with no preamble."
+                  % (question, passage))
+        try:
+            out = _verify_mod.complete(prompt, max_tokens=int(
+                os.environ.get("EP_AGENT_MAX_TOKENS", "300")))
+        except Exception as e:
+            print("agent draft unavailable:", type(e).__name__, file=sys.stderr, flush=True)
+            return ""
+        out = (out or "").strip()
+        if not out or "NOT_SUPPORTED" in out.upper():
+            return ""
+        return out
+
+    def _run(self, t, agent=False):
         files = parse_multipart(self.headers.get("Content-Type", ""), self._body())
         if len(files) != 1:
             raise ValueError("Upload exactly one questionnaire file")
@@ -2324,7 +2350,13 @@ class Handler(BaseHTTPRequestHandler):
                     pol = tenant_dir(t, "policies")
                     for p in policies:
                         eng.ingest(os.path.join(pol, p))
-                    results = _answer_all(eng, t, qs)
+                    if agent:
+                        info = _verify_mod.provider()
+                        llm = (self._agent_llm if not info["error"] and
+                               info["effective"] in ("local", "hosted", "mock") else None)
+                        results = _agent_mod.run(eng, qs, llm=llm, actor="agent")
+                    else:
+                        results = _answer_all(eng, t, qs)
                 finally:
                     _verify_mod.reset_llm_override(override_token)
                 try:
@@ -2356,9 +2388,16 @@ class Handler(BaseHTTPRequestHandler):
             print("verify degraded:", json.dumps({"mode": v["mode"], "error": v["error"],
                                                   "failures": v["failures"]}),
                   file=sys.stderr, flush=True)
+        agent_meta = None
+        if agent:
+            agent_meta = {"name": _agent_mod.AGENT_NAME,
+                          "pipeline": _agent_mod.PIPELINE,
+                          "auto": len(results) - review,
+                          "review": review}
         return self._send(200, {"run_id": run_id, "questions": len(results),
                                 "answered": len(results) - review, "needs_review": review,
-                                "verify": v,
+                                "mode": "agent" if agent else "standard",
+                                "agent": agent_meta, "verify": v,
                                 "download": f"/api/files/{run_id}/answers.xlsx"})
 
 

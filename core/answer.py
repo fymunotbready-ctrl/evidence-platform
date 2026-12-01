@@ -1,6 +1,6 @@
 from .ingest import SENT
 from .retrieve import tokenize
-from .compose import compose
+from .compose import compose, strip_headings
 from .verify import check as verify_check
 
 NOT_FOUND = "Not found in the provided documents."
@@ -48,7 +48,9 @@ def answer(question, index, min_cov=0.5, review_below=0.75, llm=None):
         if not v["ok"]:
             conf = min(conf, 0.5)
     if llm is not None:
-        out = llm(question, ch["text"])
+        # Headings label the passage; they are not evidence and can confuse both
+        # a model and the deterministic mock. Pass only the body text.
+        out = llm(question, strip_headings(ch["text"]))
         if out and out.strip():
             text, conf = out.strip(), round(min(conf, 0.9), 2)  # model output never earns full confidence
     return {

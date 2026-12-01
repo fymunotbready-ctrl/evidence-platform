@@ -125,6 +125,30 @@ the API (`DELETE /api/workspace`).
 See [docs/RUNBOOK.md](docs/RUNBOOK.md) for deploy, restore drills, monitoring and
 incident response.
 
+## Agent workflow
+
+`POST /api/agent/questionnaires` accepts the same questionnaire upload as
+`POST /api/questionnaires`, but runs it through the vertical agent instead of the
+extractive pass. The pipeline is **plan → retrieve → draft → critique → route**:
+
+1. Plan the question (yes/no or open, plus a security domain).
+2. Retrieve candidate policy passages.
+3. Draft from the strongest passage. With an LLM configured, the model is told to use
+   only that evidence and to return `NOT_SUPPORTED` when it cannot answer; without an
+   LLM, the deterministic extractive draft is used.
+4. Check the draft. A generated draft is checked again, and a failed check forces
+   human review.
+5. Route to auto-answer or the review queue. There is no auto-send: a named human must
+   still decide every flagged answer before export.
+
+Every result carries an `agent` trace with the plan, retrieved passage count, draft
+mode, critique outcome and route reason. The console's **Run agent** button uses this
+endpoint. Configure the model under **Workspace settings → LLM provider**; the same
+provider, `EP_LLM_LOCAL_ONLY` and export fields apply.
+
+This is the vertical automation layer, not a general-purpose agent: it has no browser,
+no outbound email tool and no customer-facing send action.
+
 ## Accuracy evidence
 
 `python3 -m bench.run_bench --report bench/REPORT.md` runs 55 synthetic questions

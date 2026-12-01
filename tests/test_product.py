@@ -159,6 +159,20 @@ class ProductTests(unittest.TestCase):
         runs = json.loads(body)["runs"]
         self.assertEqual([r["run_id"] for r in runs][:2], [second, first["run_id"]])
 
+    def test_agent_endpoint_returns_a_cited_agent_run(self):
+        h, _name = self.workspace()
+        self.upload("/api/policies", h,
+                    [("security.md", b"# Policy\nAll customer data is encrypted at rest with AES-256.\n")])
+        code, out = self.upload(
+            "/api/agent/questionnaires", h,
+            [("q.csv", b"Question\nDo you encrypt data at rest?\nDo you have a bug bounty program?\n")])
+        self.assertEqual(code, 200, out)
+        res = json.loads(out)
+        self.assertEqual(res["mode"], "agent")
+        self.assertEqual(res["agent"]["name"], "security-questionnaire-agent")
+        self.assertEqual((res["agent"]["auto"], res["agent"]["review"]), (1, 1))
+        self.assertEqual(res["needs_review"], 1)
+
     def test_download_is_an_attachment_and_not_cached(self):
         h, _name, res = self.make_run(b"Question\nDo you encrypt data at rest?\n")
         code, data, headers = self.req("GET", res["download"], headers=h)
