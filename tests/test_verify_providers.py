@@ -214,8 +214,8 @@ class ExportTests(ProviderEnv):
                                "verification": "pass"}])
             rows = self._rows(p)
         head, row = rows[0], rows[1]
-        self.assertEqual(head[-3:], ["verification", "provider_mode", "local_only"])
-        self.assertEqual(row[-3:], ["pass", "mock", "yes"])
+        self.assertEqual(head[-3:], ["provider_mode", "local_only", "frameworks"])
+        self.assertEqual(row[-3:], ["mock", "yes", ""])
 
     def test_finalize_keeps_provider_columns_from_run(self):
         os.environ["EP_LLM_PROVIDER"] = "mock"
@@ -229,9 +229,9 @@ class ExportTests(ProviderEnv):
             os.environ.pop("EP_LLM_LOCAL_ONLY", None)
             rows = finalize(src, dst, [])
             out = self._rows(dst)
-        self.assertEqual(rows[0][4:], ["pass", "mock", "yes", ""])  # last is reviewer
-        self.assertEqual(out[0][-4:], ["verification", "provider_mode", "local_only", "reviewer"])
-        self.assertEqual(out[1][-4:], ["pass", "mock", "yes", ""])
+        self.assertEqual(rows[0][4:], ["pass", "mock", "yes", "", ""])  # last is frameworks
+        self.assertEqual(out[0][-5:], ["verification", "provider_mode", "local_only", "reviewer", "frameworks"])
+        self.assertEqual(out[1][-5:], ["pass", "mock", "yes", "", ""])
 
     def test_failed_check_marks_the_answer_for_review(self):
         from core.answer import answer

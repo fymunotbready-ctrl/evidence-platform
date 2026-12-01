@@ -37,7 +37,7 @@ class ReviewQueue:
     def pending(self):
         return [i for i in self._load() if i["status"] == "pending"]
 
-    def decide(self, item_id, status, reviewer, final_answer=None):
+    def decide(self, item_id, status, reviewer, final_answer=None, required=1):
         if status not in ("approved", "rejected", "edited"):
             raise ValueError("status must be approved, rejected or edited")
         if status == "edited" and not final_answer:
@@ -45,7 +45,20 @@ class ReviewQueue:
         items = self._load()
         for i in items:
             if i["id"] == item_id:
-                i.update(status=status, reviewer=reviewer, final_answer=final_answer or i["answer"])
+                if status == "approved" and required and required > 1:
+                    approvals = list(i.get("approvals") or [])
+                    if reviewer not in approvals:
+                        approvals.append(reviewer)
+                    i["approvals"] = approvals
+                    if len(approvals) >= required:
+                        i.update(status="approved", reviewer=reviewer,
+                                 final_answer=final_answer or i.get("final_answer") or i["answer"])
+                    else:
+                        i["status"] = "pending"
+                        i["reviewer"] = reviewer
+                else:
+                    i.update(status=status, reviewer=reviewer,
+                             final_answer=final_answer or i.get("final_answer") or i["answer"])
                 self._save(items)
                 return i
         raise KeyError(item_id)

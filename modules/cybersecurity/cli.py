@@ -16,6 +16,10 @@ def _engine(tenant):
 
 
 from .memory import lookup, learn
+try:
+    from . import federated
+except Exception:  # pragma: no cover
+    federated = None
 
 AUTO_MATCH = 0.85
 
@@ -32,6 +36,14 @@ def _answer_all(eng, tenant, qs):
     results = []
     for q in qs:
         hit = lookup(tenant, q, threshold=AUTO_MATCH)
+        if not hit and federated is not None:
+            try:
+                if federated.enabled(tenant):
+                    fh = federated.lookup(q, threshold=AUTO_MATCH)
+                    if fh:
+                        hit = fh
+            except Exception:
+                hit = None
         if hit:
             results.append({"question": q, "answer": hit["answer"], "confidence": hit["match"],
                             "citations": [{"chunk_id": "memory:" + (hit["source"] or "approved")}],

@@ -218,7 +218,11 @@ class Handler(BaseHTTPRequestHandler):
         user = None
         authz = self.headers.get("Authorization", "")
         if authz.startswith("Bearer "):
-            user = auth.resolve_session(root(), authz[7:].strip())
+            tok = authz[7:].strip()
+            if tok.startswith("epk_"):
+                user = self._resolve_api_key(tok)
+            else:
+                user = auth.resolve_session(root(), tok)
         if user is None:
             token = self._cookie_token()
             if token:
@@ -287,6 +291,8 @@ class Handler(BaseHTTPRequestHandler):
         self._begin()
         if self._limited():
             return
+        if self.path.startswith("/scim/v2/"):
+            return self._do_SCIM("GET")
         try:
             return self._do_GET()
         except PermissionError as e:
@@ -294,7 +300,39 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._fail(e)
 
+    def _do_SCIM(self, method):
+        # path: /scim/v2/{workspace}/...
+        parts = self.path.split("?", 1)[0].strip("/").split("/")
+        # parts: scim, v2, workspace, ...
+        if len(parts) < 4:
+            return self._send(404, {"error": "Not found"})
+        workspace = parts[2]
+        if not TENANT_RE.match(workspace):
+            return self._send(404, {"error": "Not found"})
+        subpath = "/" + "/".join(parts[3:])
+        # auth via scim token
+        authz = self.headers.get("Authorization", "")
+        tok = authz[7:].strip() if authz.startswith("Bearer ") else None
+        import server.scim as SCIM
+        expected = SCIM.get_token(root(), workspace)
+        if not expected or not tok or not secrets.compare_digest(expected, tok):
+            return self._send(401, {"error": "Invalid SCIM token"})
+        body = None
+        if method in ("POST", "PATCH", "PUT"):
+            try:
+                body = json.loads(self._body() or b"{}")
+            except ValueError:
+                return self._send(400, {"error": "Body must be JSON"})
+        norm = "/scim/v2" + "/" + "/".join(parts[3:])
+        status, obj = SCIM.handle(root(), workspace, method, norm, body, tok)
+        if status == 204:
+            return self._send(204, raw=b"")
+        return self._send(status, obj)
+
     def _do_GET(self):
+        if self.path.startswith("/trust/") or self.path.startswith("/api/trust/"):
+            return self._trust(self.path)
+
         if self.path in ("/", "/index.html"):
             return self._send(200, raw=ui.PAGE.encode(), ctype="text/html; charset=utf-8",
                               headers={"Content-Security-Policy": ui.CSP})
@@ -315,6 +353,42 @@ class Handler(BaseHTTPRequestHandler):
         t = user["workspace"]
         if self.path == "/api/workspace":
             return self._workspace(t, user)
+        if self.path == "/api/policies/changes":
+            return self._policy_changes(t)
+        if self.path == "/api/connectors":
+            import server.connectors as C
+            return self._send(200, {"connectors": C.list_connectors()})
+        if self.path == "/api/api-keys":
+            if not self._need("admin"):
+                return
+            return self._api_keys_list(self._tenant())
+        if self.path == "/api/webhooks":
+            if not self._need("admin"):
+                return
+            return self._webhooks_list(self._tenant())
+        if self.path == "/api/sso/config":
+            if not self._need("admin"):
+                return
+            return self._sso_config_get(self._tenant())
+        if self.path == "/api/scim/token":
+            if not self._need("admin"):
+                return
+            return self._scim_token_get(self._tenant())
+        if self.path == "/api/federation":
+            if not self._need("admin"):
+                return
+            return self._federation_get(self._tenant())
+        if self.path == "/api/approvals":
+            if not self._need("admin"):
+                return
+            return self._approvals_get(self._tenant())
+        if self.path == "/api/llm/config":
+            if not self._need("admin"):
+                return
+            return self._llm_config_get(self._tenant())
+        rd = re.fullmatch(r"/api/runs/([0-9a-f]{32})/diff/([0-9a-f]{32})", self.path)
+        if rd:
+            return self._run_diff(t, rd.group(1), rd.group(2))
         if self.path == "/api/users":
             if not auth.at_least(user["role"], "admin"):
                 return self._send(403, {"error": "Admins only"})
@@ -330,6 +404,12 @@ class Handler(BaseHTTPRequestHandler):
         rv = re.fullmatch(r"/api/runs/([0-9a-f]{32})/review", self.path)
         if rv:
             return self._review_list(t, rv.group(1))
+        sn = re.fullmatch(r"/api/runs/([0-9a-f]{32})/snapshot", self.path)
+        if sn:
+            return self._run_snapshot(t, sn.group(1))
+        sq = re.fullmatch(r"/api/runs/([0-9a-f]{32})/sme-questions", self.path)
+        if sq:
+            return self._sme_questions_get(t, sq.group(1))
         m = re.fullmatch(r"/api/files/([0-9a-f]{32})/([A-Za-z0-9._-]+)", self.path)
         if m:
             p = tenant_dir(t, "runs", m.group(1), m.group(2))
@@ -344,6 +424,8 @@ class Handler(BaseHTTPRequestHandler):
         self._begin()
         if self._limited():
             return
+        if self.path.startswith("/scim/v2/"):
+            return self._do_SCIM("POST")
         return self._do_POST()
 
     def _do_POST(self):
@@ -352,6 +434,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._login()
             if self.path == "/api/workspaces":
                 return self._create_workspace()
+            if self.path == "/api/signup":
+                return self._signup()
+            if self.path == "/api/sso/header/login":
+                return self._sso_header_login()
             user = self._auth()
             if not user:
                 return self._send(401, {"error": "Sign in first"})
@@ -366,6 +452,51 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._need("reviewer"):
                     return
                 return self._upload_policies(t)
+            if self.path == "/api/policies/accept":
+                if not self._need("reviewer"):
+                    return
+                return self._accept_policies(t)
+            if self.path == "/api/connectors/import":
+                if not self._need("reviewer"):
+                    return
+                return self._connector_import(t)
+            if self.path == "/api/connectors/push":
+                if not self._need("reviewer"):
+                    return
+                return self._connector_push(t)
+            if self.path == "/api/sso/config":
+                if not self._need("admin"):
+                    return
+                return self._sso_config_set(self._tenant())
+            if self.path == "/api/scim/token":
+                if not self._need("admin"):
+                    return
+                return self._scim_token_rotate(self._tenant())
+            if self.path == "/api/federation":
+                if not self._need("admin"):
+                    return
+                return self._federation_set(self._tenant())
+            if self.path == "/api/approvals":
+                if not self._need("admin"):
+                    return
+                return self._approvals_set(self._tenant())
+            if self.path == "/api/llm/config":
+                if not self._need("admin"):
+                    return
+                return self._llm_config_set(self._tenant())
+            sq = re.fullmatch(r"/api/runs/([0-9a-f]{32})/sme-questions", self.path)
+            if sq:
+                if not self._need("reviewer"):
+                    return
+                return self._sme_questions_set(self._tenant(), sq.group(1))
+            if self.path == "/api/api-keys":
+                if not self._need("admin"):
+                    return
+                return self._api_keys_create(self._tenant())
+            if self.path == "/api/webhooks":
+                if not self._need("admin"):
+                    return
+                return self._webhooks_create(self._tenant())
             if self.path == "/api/questionnaires":
                 if not self._need("reviewer"):
                     return
@@ -395,10 +526,20 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._fail(e)
 
+    def do_PATCH(self):
+        self._begin()
+        if self._limited():
+            return
+        if self.path.startswith("/scim/v2/"):
+            return self._do_SCIM("PATCH")
+        self._send(405, {"error": "Method not allowed"})
+
     def do_DELETE(self):
         self._begin()
         if self._limited():
             return
+        if self.path.startswith("/scim/v2/"):
+            return self._do_SCIM("DELETE")
         try:
             return self._do_DELETE()
         except Exception as e:
@@ -410,6 +551,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "Sign in first"})
         if self._csrf_blocked():
             return
+        ak = re.fullmatch(r"/api/api-keys/([A-Za-z0-9_-]+)", self.path)
+        if ak:
+            if not auth.at_least(user["role"], "admin"):
+                return self._send(403, {"error": "Admins only"})
+            return self._api_keys_delete(user["workspace"], ak.group(1))
+        wh = re.fullmatch(r"/api/webhooks/([A-Za-z0-9_-]+)", self.path)
+        if wh:
+            if not auth.at_least(user["role"], "admin"):
+                return self._send(403, {"error": "Admins only"})
+            return self._webhooks_delete(user["workspace"], wh.group(1))
         if self.path != "/api/workspace":
             return self._send(404, {"error": "Not found"})
         if not auth.at_least(user["role"], "admin"):
@@ -430,6 +581,25 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"deleted": t})
 
     # --- accounts ---------------------------------------------------------
+    def _resolve_api_key(self, token):
+        import hashlib
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        path = os.path.join(root(), "api_keys.json")
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return None
+        rec = data.get(digest)
+        if not rec:
+            return None
+        # resolve user account
+        u = auth.get_user(root(), rec["workspace"], rec["username"])
+        if not u or u["disabled"]:
+            return None
+        return {"workspace": rec["workspace"], "user_id": u["id"],
+                "username": u["username"], "name": u["name"], "role": rec.get("role", u["role"])}
+
     def _public(self, user):
         return {"username": user["username"], "name": user["name"],
                 "role": user["role"], "workspace": user["workspace"]}
@@ -575,6 +745,55 @@ class Handler(BaseHTTPRequestHandler):
                            "expires_in": ttl_hours * 3600,
                            "note": "The password is shown once; the token is a sign-in session"})
 
+    def _signup(self):
+        """Self-serve workspace creation: no admin token, rate-limited per IP."""
+        ip = self._ip()
+        if not _allow(self.server, "signup:" + ip, int(os.environ.get("EP_RATE_SIGNUP", "5")), 3600):
+            return self._send(429, {"error": "Too many signups from this address; wait"})
+        try:
+            body = json.loads(self._body() or b"{}")
+        except ValueError:
+            raise ValueError("Body must be JSON")
+        name = str(body.get("workspace") or body.get("name") or "").strip().lower()
+        if not TENANT_RE.match(name):
+            raise ValueError("Invalid workspace name (a-z, 0-9, hyphen; max 40)")
+        if os.path.isdir(tenant_dir(name)) and auth.list_users(root(), name):
+            return self._send(409, {"error": "Workspace exists; sign in instead"})
+        username = str(body.get("username") or "owner").strip().lower()
+        owner_name = str(body.get("name_display") or body.get("display_name") or username).strip()[:60]
+        password = body.get("password")
+        if password is None:
+            password = auth.new_password()
+        if not isinstance(password, str) or len(password) < 10:
+            raise ValueError("password must be at least 10 characters")
+        with LOCK:
+            active = [u for u in auth.list_users(root(), name)
+                      if u["role"] == "admin" and not u["disabled"]]
+            if active:
+                return self._send(409, {"error": "Workspace exists; sign in instead"})
+            created, issued = auth.create_user(root(), name, username, "admin", owner_name, password)
+            os.makedirs(tenant_dir(name, "policies"), exist_ok=True)
+            # Seed a starter policy so the first run reaches "aha".
+            starter = tenant_dir(name, "policies", "security_policy.md")
+            if not os.path.exists(starter):
+                with open(starter, "w") as f:
+                    f.write("# Security Policy (starter)\n\n"
+                            "All customer data is encrypted at rest with AES-256 and in transit with TLS 1.2+.\n"
+                            "Access is role-based; MFA is required for all employees.\n"
+                            "Production runs in AWS eu-west-1 in a single-tenant account.\n"
+                            "Database backups run daily and are retained for 30 days.\n"
+                            "We do not operate a public bug bounty program.\n")
+        user = {"workspace": name, "user_id": created["id"], "username": username,
+                "name": owner_name, "role": "admin"}
+        ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
+        token = auth.issue_session(root(), user, ttl_hours * 3600)
+        self._audit(user, "signup", {"username": username})
+        return self._send(201, {"workspace": name, "username": username,
+                                "password": issued if password is None else None,
+                                "session": token, "user": self._public(user),
+                                "note": "Save your password; it cannot be retrieved"},
+                          headers={"Set-Cookie": self._cookie(token, ttl_hours * 3600)})
+
     def _change_password(self, user):
         body = json.loads(self._body() or b"{}")
         ok = auth.change_password(root(), user["workspace"], user["username"],
@@ -589,6 +808,341 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"changed": True, "session": token}, headers={
             "Set-Cookie": self._cookie(token, ttl_hours * 3600)})
 
+    def _policy_hashes(self, t):
+        import hashlib
+        d = tenant_dir(t, "policies")
+        stored = {}
+        hp = os.path.join(d, ".hashes.json")
+        if os.path.isfile(hp):
+            try:
+                with open(hp) as f:
+                    stored = json.load(f)
+            except (ValueError, OSError):
+                stored = {}
+        cur = {}
+        if os.path.isdir(d):
+            for name in os.listdir(d):
+                p = os.path.join(d, name)
+                if not os.path.isfile(p) or name.startswith("."):
+                    continue
+                h = hashlib.sha256()
+                with open(p, "rb") as f:
+                    for chunk in iter(lambda: f.read(65536), b""):
+                        h.update(chunk)
+                cur[name] = h.hexdigest()
+        return stored, cur
+
+    def _policy_changes(self, t):
+        stored, cur = self._policy_hashes(t)
+        new = sorted(n for n in cur if n not in stored)
+        deleted = sorted(n for n in stored if n not in cur)
+        changed = sorted(n for n in cur if n in stored and stored[n] != cur[n])
+        unchanged = sorted(n for n in cur if n in stored and stored[n] == cur[n])
+        return self._send(200, {"new": new, "changed": changed,
+                                "deleted": deleted, "unchanged": unchanged})
+
+    def _accept_policies(self, t):
+        _stored, cur = self._policy_hashes(t)
+        d = tenant_dir(t, "policies")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, ".hashes.json"), "w") as f:
+            json.dump(cur, f, sort_keys=True)
+        return self._send(200, {"accepted": len(cur)})
+
+    def _run_diff(self, t, a, b):
+        def load(rid):
+            p = tenant_dir(t, "runs", rid, "results.json")
+            if not os.path.isfile(p):
+                return None
+            with open(p) as f:
+                return json.load(f)
+        ra, rb = load(a), load(b)
+        if ra is None or rb is None:
+            return self._send(404, {"error": "Run not found"})
+        # Match by question text (normalized).
+        def key(r):
+            return " ".join(str(r.get("question", "")).lower().split())
+        mb = {key(r): r for r in rb}
+        out = []
+        for r in ra:
+            o = mb.get(key(r))
+            if o is None:
+                out.append({"question": r.get("question"), "change": "removed",
+                            "before": r.get("answer"), "after": None})
+                continue
+            if (str(r.get("answer", "")) != str(o.get("answer", ""))
+                    or r.get("needs_review") != o.get("needs_review")
+                    or r.get("verification") != o.get("verification")):
+                out.append({"question": r.get("question"), "change": "changed",
+                            "before": r.get("answer"), "after": o.get("answer"),
+                            "before_status": r.get("verification"),
+                            "after_status": o.get("verification")})
+        for r in rb:
+            if key(r) not in {key(x) for x in ra}:
+                out.append({"question": r.get("question"), "change": "added",
+                            "before": None, "after": r.get("answer")})
+        return self._send(200, {"from": a, "to": b, "changes": out,
+                                "total": len(out)})
+
+    def _sso_config_get(self, t):
+        p = tenant_dir(t, "sso.json")
+        cfg = {}
+        if os.path.isfile(p):
+            try:
+                with open(p) as f:
+                    cfg = json.load(f)
+            except (ValueError, OSError):
+                cfg = {}
+        return self._send(200, {"config": cfg})
+
+    def _sso_config_set(self, t):
+        body = json.loads(self._body() or b"{}")
+        # store only safe fields
+        cfg = {k: body.get(k) for k in ("mode", "issuer", "client_id", "redirect_uri", "enabled")
+               if body.get(k) is not None}
+        p = tenant_dir(t, "sso.json")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            json.dump(cfg, f, sort_keys=True)
+        return self._send(200, {"config": cfg})
+
+    def _scim_token_get(self, t):
+        import server.scim as SCIM
+        tok = SCIM.get_token(root(), t)
+        return self._send(200, {"token": tok, "configured": bool(tok)})
+
+    def _scim_token_rotate(self, t):
+        import server.scim as SCIM
+        tok = SCIM.set_token(root(), t)
+        return self._send(200, {"token": tok})
+
+    def _sso_header_login(self):
+        if os.environ.get("EP_TRUST_SSO_HEADER") != "1":
+            return self._send(403, {"error": "Trusted-header SSO disabled (set EP_TRUST_SSO_HEADER=1)"})
+        try:
+            body = json.loads(self._body() or b"{}")
+        except ValueError:
+            raise ValueError("Body must be JSON")
+        ws = str(body.get("workspace", "")).strip()
+        if not TENANT_RE.match(ws):
+            raise ValueError("Invalid workspace")
+        remote = (self.headers.get("X-Remote-User") or self.headers.get("Remote-User") or "").strip()
+        if not remote:
+            return self._send(401, {"error": "No remote user header"})
+        username = remote.lower().split("@", 1)[0]
+        if not auth.USER_RE.match(username):
+            username = "user-" + username[:20]
+        user = auth.get_user(root(), ws, username)
+        if not user:
+            created, _pw = auth.create_user(root(), ws, username, "reviewer", remote)
+            user = created
+        if user.get("disabled"):
+            return self._send(403, {"error": "Account disabled"})
+        u = {"workspace": ws, "user_id": user["id"], "username": username,
+             "name": user.get("name", username), "role": user.get("role", "reviewer")}
+        ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
+        token = auth.issue_session(root(), u, ttl_hours * 3600)
+        return self._send(200, {"session": token, "user": self._public(u)},
+                          headers={"Set-Cookie": self._cookie(token, ttl_hours * 3600)})
+
+    def _required_approvals(self, t):
+        p = tenant_dir(t, "approvals.json")
+        try:
+            with open(p) as f:
+                return max(1, int(json.load(f).get("required", 1)))
+        except (OSError, ValueError):
+            return 1
+
+    def _llm_config_get(self, t):
+        p = tenant_dir(t, "llm.json")
+        cfg = {}
+        if os.path.isfile(p):
+            try:
+                with open(p) as f:
+                    cfg = json.load(f)
+            except (ValueError, OSError):
+                cfg = {}
+        return self._send(200, {"config": cfg})
+
+    def _llm_config_set(self, t):
+        body = json.loads(self._body() or b"{}")
+        cfg = {k: body.get(k) for k in ("provider", "url", "model", "key", "local_only")
+               if body.get(k) is not None}
+        p = tenant_dir(t, "llm.json")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            json.dump(cfg, f, sort_keys=True)
+        os.chmod(p, 0o600)
+        return self._send(200, {"config": cfg})
+
+    def _approvals_get(self, t):
+        return self._send(200, {"required": self._required_approvals(t)})
+
+    def _approvals_set(self, t):
+        body = json.loads(self._body() or b"{}")
+        n = int(body.get("required", 1))
+        n = max(1, min(10, n))
+        p = tenant_dir(t, "approvals.json")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            json.dump({"required": n}, f)
+        return self._send(200, {"required": n})
+
+    def _api_keys_list(self, t):
+        path = os.path.join(root(), "api_keys.json")
+        data = {}
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = {}
+        out = []
+        for digest, rec in data.items():
+            if rec.get("workspace") != t:
+                continue
+            out.append({"id": rec["id"], "name": rec["name"], "role": rec["role"],
+                        "username": rec["username"], "created": rec.get("created")})
+        return self._send(200, {"keys": out})
+
+    def _api_keys_create(self, t):
+        import hashlib, secrets
+        body = json.loads(self._body() or b"{}")
+        name = str(body.get("name") or "api-key").strip()[:60]
+        role = body.get("role", "reviewer")
+        if role not in ("admin", "reviewer", "viewer"):
+            raise ValueError("role must be admin, reviewer or viewer")
+        username = str(body.get("username") or self._auth()["username"]).strip().lower()
+        key = "epk_" + secrets.token_urlsafe(32)
+        digest = hashlib.sha256(key.encode()).hexdigest()
+        kid = secrets.token_hex(6)
+        rec = {"id": kid, "name": name, "role": role, "username": username,
+               "workspace": t, "created": int(time.time())}
+        path = os.path.join(root(), "api_keys.json")
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = {}
+        data[digest] = rec
+        with open(path, "w") as f:
+            json.dump(data, f, sort_keys=True)
+        os.chmod(path, 0o600)
+        return self._send(201, {"id": kid, "key": key, "note": "Shown once; store it safely"})
+
+    def _api_keys_delete(self, t, kid):
+        path = os.path.join(root(), "api_keys.json")
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return self._send(404, {"error": "Not found"})
+        removed = False
+        for digest in list(data):
+            if data[digest].get("workspace") == t and data[digest].get("id") == kid:
+                del data[digest]
+                removed = True
+        with open(path, "w") as f:
+            json.dump(data, f, sort_keys=True)
+        if not removed:
+            return self._send(404, {"error": "Not found"})
+        return self._send(200, {"deleted": kid})
+
+    def _webhooks_list(self, t):
+        p = tenant_dir(t, "webhooks.json")
+        data = []
+        if os.path.isfile(p):
+            try:
+                with open(p) as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                data = []
+        return self._send(200, {"webhooks": data})
+
+    def _webhooks_create(self, t):
+        body = json.loads(self._body() or b"{}")
+        url = str(body.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("url must be http(s)")
+        events = body.get("events") or ["finalize"]
+        import secrets
+        wid = secrets.token_hex(6)
+        hook = {"id": wid, "url": url, "events": events, "created": int(time.time())}
+        p = tenant_dir(t, "webhooks.json")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        existing = []
+        if os.path.isfile(p):
+            try:
+                with open(p) as f:
+                    existing = json.load(f)
+            except (OSError, ValueError):
+                existing = []
+        existing.append(hook)
+        with open(p, "w") as f:
+            json.dump(existing, f, indent=2)
+        return self._send(201, hook)
+
+    def _webhooks_delete(self, t, wid):
+        p = tenant_dir(t, "webhooks.json")
+        if not os.path.isfile(p):
+            return self._send(404, {"error": "Not found"})
+        try:
+            with open(p) as f:
+                existing = json.load(f)
+        except (OSError, ValueError):
+            return self._send(404, {"error": "Not found"})
+        new = [h for h in existing if h.get("id") != wid]
+        if len(new) == len(existing):
+            return self._send(404, {"error": "Not found"})
+        with open(p, "w") as f:
+            json.dump(new, f, indent=2)
+        return self._send(200, {"deleted": wid})
+
+    def _fire_webhooks(self, t, event, payload):
+        p = tenant_dir(t, "webhooks.json")
+        if not os.path.isfile(p):
+            return
+        try:
+            with open(p) as f:
+                hooks = json.load(f)
+        except (OSError, ValueError):
+            return
+        import threading, urllib.request
+        for h in hooks:
+            if event not in (h.get("events") or []):
+                continue
+            url = h.get("url")
+            def _send(u=url, pl=payload):
+                try:
+                    req = urllib.request.Request(u, data=json.dumps(pl).encode(),
+                                                headers={"Content-Type": "application/json"},
+                                                method="POST")
+                    urllib.request.urlopen(req, timeout=10)
+                except Exception:
+                    pass
+            threading.Thread(target=_send, daemon=True).start()
+
+    def _federation_get(self, t):
+        import modules.cybersecurity.federated as FED
+        return self._send(200, {"enabled": FED.enabled(t)})
+
+    def _federation_set(self, t):
+        body = json.loads(self._body() or b"{}")
+        import modules.cybersecurity.federated as FED
+        FED.set_enabled(t, bool(body.get("enabled")))
+        return self._send(200, {"enabled": FED.enabled(t)})
+
+    def _connector_import(self, t):
+        import server.connectors as C
+        body = json.loads(self._body() or b"{}")
+        qs = C.pull(body.get("connector"), body.get("params"))
+        return self._send(200, {"questions": qs, "count": len(qs)})
+
+    def _connector_push(self, t):
+        import server.connectors as C
+        body = json.loads(self._body() or b"{}")
+        res = C.push(body.get("connector"), body.get("params"), body.get("answers", []))
+        return self._send(200, res)
+
     def _upload_policies(self, t):
         files = parse_multipart(self.headers.get("Content-Type", ""), self._body())
         if not files:
@@ -602,6 +1156,65 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(d, name), "wb") as f:
                 f.write(data)
         return self._send(200, {"saved": [n for n, _ in files]})
+
+    def _sme_questions_get(self, t, run_id):
+        p = tenant_dir(t, "runs", run_id, "results.json")
+        if not os.path.isfile(p):
+            return self._send(404, {"error": "Not found"})
+        with open(p) as f:
+            results = json.load(f)
+        qs = []
+        for r in results:
+            if r.get("needs_review") and str(r.get("answer", "")).strip().lower().startswith("not found"):
+                qs.append({"question": r.get("question"), "status": "open"})
+        # merge saved answers
+        sp = tenant_dir(t, "runs", run_id, "sme_answers.json")
+        saved = {}
+        if os.path.isfile(sp):
+            try:
+                with open(sp) as f:
+                    saved = json.load(f)
+            except (ValueError, OSError):
+                saved = {}
+        for q in qs:
+            if q["question"] in saved:
+                q["status"] = "answered"
+                q["answer"] = saved[q["question"]]
+        return self._send(200, {"run_id": run_id, "questions": qs})
+
+    def _sme_questions_set(self, t, run_id):
+        body = json.loads(self._body() or b"{}")
+        qa = body.get("answers", {})
+        sp = tenant_dir(t, "runs", run_id, "sme_answers.json")
+        os.makedirs(os.path.dirname(sp), exist_ok=True)
+        existing = {}
+        if os.path.isfile(sp):
+            try:
+                with open(sp) as f:
+                    existing = json.load(f)
+            except (ValueError, OSError):
+                existing = {}
+        existing.update(qa)
+        with open(sp, "w") as f:
+            json.dump(existing, f, sort_keys=True)
+        # Append answered items as a policy snippet for future runs.
+        if qa:
+            d = tenant_dir(t, "policies")
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "sme_answers.md"), "a") as f:
+                for q, a in qa.items():
+                    f.write(f"\nQ: {q}\nA: {a}\n")
+        return self._send(200, {"saved": len(qa)})
+
+    def _run_snapshot(self, t, run_id):
+        p = tenant_dir(t, "runs", run_id, "results.json")
+        if not os.path.isfile(p):
+            return self._send(404, {"error": "Not found"})
+        with open(p) as f:
+            results = json.load(f)
+        finalized = os.path.isfile(tenant_dir(t, "runs", run_id, "final.xlsx"))
+        return self._send(200, {"run_id": run_id, "as_of": time.time(),
+                                "finalized": finalized, "results": results})
 
     def _review_list(self, t, run_id):
         p = tenant_dir(t, "runs", run_id, "results.json")
@@ -663,7 +1276,8 @@ class Handler(BaseHTTPRequestHandler):
         eng = _engine(t)
         with _tlock(t):
             try:
-                item = eng.queue.decide(item_id, status, reviewer, text)
+                item = eng.queue.decide(item_id, status, reviewer, text,
+                                       required=self._required_approvals(t))
             except KeyError:
                 return self._send(404, {"error": "Not found"})
             eng.audit.append(user["user_id"], "review_" + status,
@@ -691,11 +1305,23 @@ class Handler(BaseHTTPRequestHandler):
             rows = finalize_file(os.path.join(rd, "answers.xlsx"),
                                  os.path.join(rd, "final.xlsx"), items)
             learned = memory.learn(t, rows)
+            fed_learned = 0
+            try:
+                import modules.cybersecurity.federated as FED
+                fed_learned = FED.contribute(t, rows)
+            except Exception:
+                fed_learned = 0
             eng.audit.append(user["user_id"], "finalize",
                              {"run_id": run_id, "learned": learned,
+                              "federated_learned": fed_learned,
                               "reviewer": user["name"], "username": user["username"]})
+            try:
+                self._fire_webhooks(t, "finalize", {"run_id": run_id, "questions": len(rows),
+                                                    "learned": learned})
+            except Exception:
+                pass
         return self._send(200, {"run_id": run_id, "questions": len(rows),
-                                "learned": learned,
+                                "learned": learned, "federated_learned": fed_learned,
                                 "download": f"/api/files/{run_id}/final.xlsx"})
 
     def _metrics(self, t):
@@ -778,6 +1404,28 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200 if ok else 503, {"ok": ok, "checks": checks,
                                               "version": self.server_version})
 
+    def _trust(self, path):
+        ws = path.split("/", 3)[-1].split("?")[0].strip("/")
+        if not TENANT_RE.match(ws):
+            return self._send(404, {"error": "Not found"})
+        if path.startswith("/api/trust/"):
+            try:
+                import modules.cybersecurity.memory as M
+                mem = M.load(ws)
+            except Exception:
+                mem = []
+            return self._send(200, {"workspace": ws, "answers": mem})
+        # HTML page
+        html = ("<!doctype html><html><head><meta charset=utf-8><title>Trust Center - " + ws +
+                "</title><style>body{font:15px system-ui;margin:40px auto;max-width:800px;color:#14171a}"
+                "h1{font-size:22px}q{display:block;font-weight:600;margin:16px 0 4px}"
+                ".a{background:#f7f9fa;padding:10px;border-left:3px solid #1f5f8b;white-space:pre-wrap}</style></head><body>"
+                "<h1>Trust Center</h1><p>Public security answers for " + ws + ".</p>"
+                "<div id=d>Loading...</div><script>fetch('/api/trust/" + ws + "').then(r=>r.json()).then(d=>{"
+                "document.getElementById('d').innerHTML=d.answers.map(a=>'<q>'+a.question+'</q><div class=a>'+a.answer+'</div>').join('');"
+                "});</script></body></html>")
+        return self._send(200, raw=html.encode(), ctype="text/html; charset=utf-8")
+
     def _workspace(self, t, user):
         """What the console shows: documents on file and recent runs."""
         pd = tenant_dir(t, "policies")
@@ -798,6 +1446,11 @@ class Handler(BaseHTTPRequestHandler):
                         results = json.load(f)
                 except (ValueError, OSError):
                     continue
+                try:
+                    ttl_days = int(os.environ.get("EP_ANSWER_TTL_DAYS", "90"))
+                except ValueError:
+                    ttl_days = 90
+                age_days = (time.time() - os.path.getmtime(rp)) / 86400.0
                 entries.append({"run_id": rid, "created": os.path.getmtime(rp),
                                 "questions": len(results),
                                 "needs_review": sum(1 for r in results if r.get("needs_review")),
@@ -805,7 +1458,8 @@ class Handler(BaseHTTPRequestHandler):
                                                      .startswith(("fail:", "error:"))),
                                 "verify_passed": sum(1 for r in results
                                                      if r.get("verification") == "pass"),
-                                "finalized": os.path.isfile(os.path.join(rd, rid, "final.xlsx"))})
+                                "finalized": os.path.isfile(os.path.join(rd, rid, "final.xlsx")),
+                                "stale": age_days > ttl_days})
         entries.sort(key=lambda r: r["created"], reverse=True)
         runs = entries[:25]
         info = _verify_mod.provider()
@@ -835,13 +1489,41 @@ class Handler(BaseHTTPRequestHandler):
                 f.write(data)
             with _tlock(t):
                 _verify_mod.reset_stats()
-                qs = read_questions(qpath)
-                if not qs:
-                    raise ValueError("No questions found in the file")
-                eng = _engine(t)
-                for p in policies:
-                    eng.ingest(os.path.join(pol, p))
-                results = _answer_all(eng, t, qs)
+                # Per-workspace LLM config (BYO) is applied via a contextvar, not
+                # by mutating os.environ, so concurrent runs cannot clobber each other.
+                llm_cfg = {}
+                lp = tenant_dir(t, "llm.json")
+                if os.path.isfile(lp):
+                    try:
+                        with open(lp) as f:
+                            llm_cfg = json.load(f)
+                    except (ValueError, OSError):
+                        llm_cfg = {}
+                override_token = _verify_mod.set_llm_override(llm_cfg if llm_cfg else None)
+                try:
+                    qs = read_questions(qpath)
+                    if not qs:
+                        raise ValueError("No questions found in the file")
+                    eng = _engine(t)
+                    for p in policies:
+                        eng.ingest(os.path.join(pol, p))
+                    results = _answer_all(eng, t, qs)
+                finally:
+                    _verify_mod.reset_llm_override(override_token)
+                try:
+                    thr = float(os.environ.get("EP_ABSTAIN_THRESHOLD", "0.5"))
+                except ValueError:
+                    thr = 0.5
+                for r in results:
+                    c = r.get("confidence")
+                    if c is not None and (not isinstance(c, (int, float)) or float(c) < thr) and not r.get("needs_review"):
+                        r["needs_review"] = True
+                        r["abstained"] = True
+                    try:
+                        from modules.cybersecurity import frameworks as _fw
+                        r["frameworks"] = _fw.tag(r["question"], r["answer"])
+                    except Exception:
+                        r["frameworks"] = []
                 write_answers(os.path.join(rd, "answers.xlsx"), results)
             with open(os.path.join(rd, "results.json"), "w") as f:
                 json.dump(results, f, default=str)

@@ -151,13 +151,21 @@ def write_answers(path, results):
     """Write answers with each answer's verification outcome and the provider
     that was used, so an export always says how it was checked."""
     info = export_fields()
+    try:
+        from . import frameworks as _fw
+    except Exception:
+        _fw = None
     rows = [["question", "answer", "confidence", "source", "status",
-             "verification", "provider_mode", "local_only"]]
+             "verification", "provider_mode", "local_only", "frameworks"]]
     for r in results:
         src = r["citations"][0]["chunk_id"] if r["citations"] else ""
+        fws = r.get("frameworks")
+        if fws is None and _fw is not None:
+            fws = _fw.tag(r["question"], r["answer"])
         rows.append([r["question"], r["answer"], r["confidence"], src,
                      "needs_review" if r["needs_review"] else "ok",
-                     r.get("verification", "skipped"), info["provider_mode"], info["local_only"]])
+                     r.get("verification", "skipped"), info["provider_mode"], info["local_only"],
+                     ",".join(fws or [])])
     _save_rows(path, rows)
 
 
@@ -186,11 +194,19 @@ def finalize(out_csv, final_csv, queue_items):
                     elif it["status"] == "rejected":
                         ans, status = "", "rejected"
                     break
+        fws = r.get("frameworks") or ""
+        if not fws:
+            try:
+                from . import frameworks as _fw
+                fws = ",".join(_fw.tag(r["question"], ans))
+            except Exception:
+                fws = ""
         final.append([r["question"], ans, r["source"], status,
                       r.get("verification") or "",
                       r.get("provider_mode") or info["provider_mode"],
-                      r.get("local_only") or info["local_only"], reviewer])
+                      r.get("local_only") or info["local_only"], reviewer,
+                      fws])
     _save_rows(final_csv, [["question", "answer", "source", "status",
                             "verification", "provider_mode", "local_only",
-                            "reviewer"]] + final)
+                            "reviewer", "frameworks"]] + final)
     return final

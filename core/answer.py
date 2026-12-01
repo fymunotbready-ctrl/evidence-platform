@@ -54,7 +54,8 @@ def answer(question, index, min_cov=0.5, review_below=0.75, llm=None):
     return {
         "question": question,
         "answer": text,
-        "citations": [{"source": ch["source"], "chunk_id": ch["id"], "section": ch.get("section", ""), "passage": ch["text"]}],
+        "citations": [{"source": ch["source"], "chunk_id": ch["id"], "section": ch.get("section", ""),
+                        "passage": ch["text"], "highlight": text}],
         "confidence": conf,
         "needs_review": conf < review_below,
         "verification": verification,

@@ -18,6 +18,7 @@ blocked_nonlocal, local_requires_loopback, missing_url, invalid_mode). A failed
 check never passes silently; the answer is clamped to human review and the run
 response reports verification as "failed" with per-reason counters.
 """
+import contextvars
 import json, os, re, socket, sys, time, urllib.error, urllib.parse, urllib.request
 
 PROMPT = ("You check security questionnaire answers.\n"
@@ -27,6 +28,21 @@ PROMPT = ("You check security questionnaire answers.\n"
 
 MODES = ("off", "mock", "local", "hosted")
 LOOPBACK = ("localhost", "127.0.0.1", "::1", "0:0:0:0:0:0:0:1")
+
+# Per-run LLM config override (BYO), set via set_llm_override; never mutates os.environ.
+_LLM_OVERRIDE = contextvars.ContextVar("llm_override", default=None)
+
+
+def set_llm_override(cfg):
+    return _LLM_OVERRIDE.set(cfg or None)
+
+
+def reset_llm_override(token):
+    _LLM_OVERRIDE.reset(token)
+
+
+def _override():
+    return _LLM_OVERRIDE.get() or {}
 HTTP_REASONS = {400: "bad_request", 401: "auth_failed", 403: "forbidden",
                 404: "endpoint_not_found", 405: "bad_request", 408: "timeout",
                 429: "rate_limited"}
@@ -81,9 +97,11 @@ def _is_loopback(host):
 
 def provider():
     """Describe the provider that would be used. Never raises; problems are data."""
-    url = (os.environ.get("EP_LLM_URL") or "").strip()
-    local_only = _flag("EP_LLM_LOCAL_ONLY")
-    raw = (os.environ.get("EP_LLM_PROVIDER") or "").strip().lower()
+    ov = _override()
+    url = (ov.get("url") or os.environ.get("EP_LLM_URL") or "").strip()
+    local_only = ov.get("local_only") if ov.get("local_only") is not None else _flag("EP_LLM_LOCAL_ONLY")
+    local_only = bool(local_only)
+    raw = (ov.get("provider") or os.environ.get("EP_LLM_PROVIDER") or "").strip().lower()
     host, scheme = "", ""
     if url:
         try:
@@ -109,7 +127,7 @@ def provider():
             error = "blocked_nonlocal"
     return {"mode": mode, "requested": raw or mode, "effective": "off" if error else mode,
             "local_only": local_only, "host": host, "error": error,
-            "model": os.environ.get("EP_LLM_MODEL", "")}
+            "model": (ov.get("model") or os.environ.get("EP_LLM_MODEL", ""))}
 
 
 def export_fields():
@@ -151,10 +169,13 @@ def _backoff(attempt, retry_after=None):
 def _http_call(prompt):
     """Call the configured OpenAI-compatible endpoint. Raises VerifyUnavailable
     with a reason and HTTP status; retries only transient failures."""
-    url = os.environ["EP_LLM_URL"].strip()
+    ov = _override()
+    url = (ov.get("url") or os.environ["EP_LLM_URL"]).strip()
     timeout = _int("EP_LLM_TIMEOUT", 30)
     attempts = _int("EP_LLM_RETRIES", 3)
-    payload = {"model": os.environ.get("EP_LLM_MODEL", ""),
+    model = ov.get("model") or os.environ.get("EP_LLM_MODEL", "")
+    key = ov.get("key") or os.environ.get("EP_LLM_KEY", "")
+    payload = {"model": model,
                "messages": [{"role": "user", "content": prompt}],
                "max_tokens": int(os.environ.get("EP_LLM_MAX_TOKENS", "400")),
                "temperature": 0}
@@ -162,7 +183,7 @@ def _http_call(prompt):
         payload["reasoning_effort"] = os.environ["EP_LLM_REASONING"]
     body = json.dumps(payload).encode()
     headers = {"Content-Type": "application/json", "User-Agent": "evidence-platform/0.1",
-               "Authorization": "Bearer " + os.environ.get("EP_LLM_KEY", "")}
+               "Authorization": "Bearer " + key}
     for attempt in range(1, attempts + 1):
         req = urllib.request.Request(url, data=body, headers=headers)
         try:
