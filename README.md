@@ -77,7 +77,11 @@ the API (`DELETE /api/workspace`).
   status, workspace, user, duration, request id (also returned as `X-Request-Id`) and
   size. Rotated at 10 MB. No query strings, tokens or answer text.
 - **Rate limits:** per IP (`EP_RATE_IP`, 300/min), per workspace (`EP_RATE_TENANT`,
-  120/min), sign-in attempts (`EP_RATE_LOGIN`, 10 per 15 min per IP). A permission
+  120/min), sign-in attempts (`EP_RATE_LOGIN`, 30 per 15 min per IP and
+  `EP_RATE_LOGIN_ACCOUNT`, 10 per 15 min per account), password-reset requests
+  (`EP_RATE_PASSWORD_RESET`, 5 per 15 min per IP and
+  `EP_RATE_PASSWORD_RESET_ACCOUNT`, 3 per 15 min per account) and reset confirmations
+  (`EP_RATE_PASSWORD_RESET_CONFIRM`, 10 per 15 min per IP). A permission
   denial or an expired session is never counted as a failed sign-in, so a shared
   address or a stale tab cannot lock itself out.
 - **Proxy:** `EP_TRUST_PROXY=1` and `EP_PROXY_HOPS` (the client is the nth entry from

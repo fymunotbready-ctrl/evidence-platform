@@ -458,8 +458,13 @@ def create_password_reset(data_root, workspace, username):
     now = time.time()
     with LOCK:
         resets = _read_json(path, {})
+        # Drop expired/used tokens, and any still-valid tokens for the same
+        # account: a new request supersedes earlier ones so only one reset
+        # link is live at a time.
         resets = {k: v for k, v in resets.items()
-                  if not v.get("used") and v.get("exp", 0) > now}
+                  if not v.get("used") and v.get("exp", 0) > now
+                  and not (v.get("workspace") == workspace
+                           and v.get("username") == username)}
         resets[digest] = {"workspace": workspace, "username": username,
                           "exp": now + 3600, "used": False}
         os.makedirs(data_root, exist_ok=True)

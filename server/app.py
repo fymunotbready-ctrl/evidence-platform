@@ -900,18 +900,37 @@ class Handler(BaseHTTPRequestHandler):
             return False
 
     def _password_reset_request(self):
+        ip = self._ip()
+        if not _allow(self.server, "reset-req:" + ip,
+                      int(os.environ.get("EP_RATE_PASSWORD_RESET",
+                          os.environ.get("EP_RATE_RESET",
+                          os.environ.get("EP_RATE_PASSWORD_RESET_IP", "5")))), 900):
+            return self._send(429, {"error": "Too many reset requests; wait 15 minutes"})
         try:
             body = json.loads(self._body() or b"{}")
         except ValueError:
             raise ValueError("Body must be JSON")
+        if not isinstance(body, dict):
+            body = {}
         ws = str(body.get("workspace") or "").strip()
         username = str(body.get("username") or "").strip().lower()
         email = body.get("email")
+        if not isinstance(email, str):
+            email = None
         if not TENANT_RE.match(ws):
             return self._send(200, {"requested": True})
         # resolve username from email when provided
         if not username and email:
             username = auth.find_user_by_email(root(), ws, email) or ""
+        # Per-account throttle so one address cannot flood a single account even
+        # from many IPs (subject to the IP limit above).
+        if username:
+            account_key = "reset-req-acct:%s:%s" % (ws, username)
+            if not _allow(self.server, account_key,
+                          int(os.environ.get("EP_RATE_PASSWORD_RESET_ACCOUNT",
+                              os.environ.get("EP_RATE_RESET_ACCOUNT",
+                              os.environ.get("EP_RATE_PASSWORD_RESET_USER", "3")))), 900):
+                return self._send(429, {"error": "Too many reset requests for this account; wait 15 minutes"})
         token = None
         if username:
             token = auth.create_password_reset(root(), ws, username)
@@ -926,20 +945,30 @@ class Handler(BaseHTTPRequestHandler):
                             "Use this token to reset your password (valid 1 hour):\n\n" + token +
                             "\n\nOr open: " + link)
         resp = {"requested": True}
-        # In dev/unconfigured mode, return the token so the flow can be completed
-        # without an SMTP server. Production with SMTP configured never returns it.
-        if token and (not os.environ.get("EP_SMTP_HOST")
-                      or os.environ.get("EP_PASSWORD_RESET_DEV") == "1"):
+        # Only in explicitly enabled dev mode: returning the token lets a local
+        # flow complete without SMTP. Never by default, even when SMTP is unset,
+        # so a misconfigured production never leaks a reset token.
+        if token and os.environ.get("EP_PASSWORD_RESET_DEV") == "1":
             resp["token"] = token
         return self._send(200, resp)
 
     def _password_reset_confirm(self):
+        ip = self._ip()
+        if not _allow(self.server, "reset-confirm:" + ip,
+                      int(os.environ.get("EP_RATE_PASSWORD_RESET_CONFIRM",
+                          os.environ.get("EP_RATE_RESET_CONFIRM",
+                          os.environ.get("EP_RATE_PASSWORD_RESET_CONFIRM_IP", "10")))), 900):
+            return self._send(429, {"error": "Too many reset attempts; wait 15 minutes"})
         try:
             body = json.loads(self._body() or b"{}")
         except ValueError:
             raise ValueError("Body must be JSON")
+        if not isinstance(body, dict):
+            body = {}
         token = str(body.get("token") or body.get("reset_token") or "").strip()
         new_password = body.get("new_password") or body.get("password")
+        if new_password is not None and not isinstance(new_password, str):
+            new_password = str(new_password)
         if not token or not new_password:
             return self._send(400, {"error": "token and new_password are required"})
         ok = auth.confirm_password_reset(root(), token, new_password)
