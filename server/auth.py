@@ -211,7 +211,7 @@ def create_user(data_root, workspace, username, role, name=None, password=None, 
                            "email": (email or "").strip().lower() or None,
                            "mfa_secret": None, "mfa_enabled": False,
                            "mfa_pending_secret": None,
-                           **{key: [] for key in _RECOVERY_KEYS},
+                           "mfa_recovery_code_hashes": [],
                            "disabled": False, "created": int(time.time())}
         os.makedirs(os.path.dirname(path), exist_ok=True)
         _write_private(path, users)
@@ -443,15 +443,15 @@ def mfa_disable(data_root, workspace, username, password, code):
         u["mfa_enabled"] = False
         u.pop("mfa_secret", None)
         u.pop("mfa_pending_secret", None)
-        for _k in _RECOVERY_KEYS:
-            u[_k] = []
+        _set_recovery_hashes(u, [])
         _write_private(path, users)
     return True
 
 
-_RECOVERY_KEYS = ("mfa_recovery_codes", "recovery_codes",
-                  "mfa_recovery_code_hashes", "recovery_code_hashes",
-                  "backup_codes", "mfa_backup_codes")
+RECOVERY_CODES_KEY = "mfa_recovery_code_hashes"
+_LEGACY_RECOVERY_KEYS = ("mfa_recovery_codes", "recovery_codes",
+                        "recovery_code_hashes", "backup_codes",
+                        "mfa_backup_codes")
 
 
 def _norm_recovery_code(code):
@@ -461,7 +461,7 @@ def _norm_recovery_code(code):
 def _recovery_hashes(u):
     if not isinstance(u, dict):
         return []
-    for k in _RECOVERY_KEYS:
+    for k in (RECOVERY_CODES_KEY,) + _LEGACY_RECOVERY_KEYS:
         v = u.get(k)
         if isinstance(v, list):
             return list(v)
@@ -469,8 +469,9 @@ def _recovery_hashes(u):
 
 
 def _set_recovery_hashes(u, hashes):
-    for k in _RECOVERY_KEYS:
-        u[k] = list(hashes)
+    u[RECOVERY_CODES_KEY] = list(hashes)
+    for k in _LEGACY_RECOVERY_KEYS:
+        u.pop(k, None)
 
 
 def generate_recovery_codes(data_root, workspace, username, count=10, **kwargs):

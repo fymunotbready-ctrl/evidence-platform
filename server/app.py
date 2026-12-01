@@ -680,14 +680,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "Wrong workspace, username or password"})
         # MFA gate: password alone is not enough for an enrolled account.
         u = auth.get_user(root(), ws, user["username"])
+        used_recovery = False
         if u and u.get("mfa_enabled"):
             secret = auth.get_mfa_secret(root(), ws, user["username"])
             ok_mfa = bool(mfa_code) and auth.verify_totp(secret, mfa_code)
+            used_recovery = False
             if not ok_mfa and mfa_code:
-                ok_mfa = auth.consume_recovery_code(root(), ws, user["username"], mfa_code)
+                used_recovery = auth.consume_recovery_code(root(), ws, user["username"], mfa_code)
+                ok_mfa = used_recovery
             if not ok_mfa:
                 return self._send(401, {"error": "MFA code required or invalid",
                                         "mfa_required": True})
+        if used_recovery:
+            self._audit(user, "mfa_recovery_code_used", {})
         ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
         token = auth.issue_session(root(), user, ttl_hours * 3600)
         with LOCK:
@@ -898,15 +903,12 @@ class Handler(BaseHTTPRequestHandler):
             body = {}
         if not isinstance(body, dict):
             body = {}
-        # optional re-auth
-        if "password" in body or "current_password" in body:
-            pw = body.get("password") or body.get("current_password") or ""
-            u = auth.get_user(root(), user["workspace"], user["username"])
-            # verify against stored hash
-            users = auth._read_json(auth.users_path(root(), user["workspace"]), {})
-            rec = users.get(user["username"])
-            if not rec or not auth.check_password(pw, rec.get("pw")):
-                return self._send(403, {"error": "Current password is wrong"})
+        # Re-authentication is mandatory for issuing new recovery codes.
+        pw = body.get("password") or body.get("current_password") or ""
+        users = auth._read_json(auth.users_path(root(), user["workspace"]), {})
+        rec = users.get(user["username"])
+        if not pw or not rec or not auth.check_password(pw, rec.get("pw")):
+            return self._send(403, {"error": "Current password is required"})
         if "code" in body or "mfa_code" in body:
             code = body.get("code") or body.get("mfa_code") or ""
             secret = auth.get_mfa_secret(root(), user["workspace"], user["username"])
@@ -914,12 +916,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "Invalid MFA code"})
         action = str(body.get("action") or body.get("op") or "").lower()
         if action in ("invalidate", "clear", "delete", "revoke", "reset"):
-            return self._mfa_recovery_invalidate(user)
+            return self._mfa_recovery_invalidate(user, body)
         if "invalidate" in body or "clear" in body or "revoke" in body:
-            return self._mfa_recovery_invalidate(user)
+            return self._mfa_recovery_invalidate(user, body)
         count = body.get("count", body.get("n", body.get("num", 10)))
         codes = auth.generate_recovery_codes(root(), user["workspace"],
                                             user["username"], count=count)
+        self._audit(user, "mfa_recovery_codes_generated",
+                    {"count": len(codes)})
         return self._send(200, {"codes": codes, "recovery_codes": codes,
                                 "backup_codes": codes, "count": len(codes)})
 
@@ -930,8 +934,21 @@ class Handler(BaseHTTPRequestHandler):
                                 "recovery_codes_count": n, "backup_codes": n,
                                 "backup_codes_remaining": n})
 
-    def _mfa_recovery_invalidate(self, user):
+    def _mfa_recovery_invalidate(self, user, body=None):
+        if body is None:
+            try:
+                body = json.loads(self._body() or b"{}")
+            except ValueError:
+                body = {}
+        if not isinstance(body, dict):
+            body = {}
+        pw = body.get("password") or body.get("current_password") or ""
+        users = auth._read_json(auth.users_path(root(), user["workspace"]), {})
+        rec = users.get(user["username"])
+        if not pw or not rec or not auth.check_password(pw, rec.get("pw")):
+            return self._send(403, {"error": "Current password is required"})
         auth.invalidate_recovery_codes(root(), user["workspace"], user["username"])
+        self._audit(user, "mfa_recovery_codes_invalidated", {})
         return self._send(200, {"invalidated": True, "count": 0,
                                 "recovery_codes": 0, "backup_codes": 0})
 

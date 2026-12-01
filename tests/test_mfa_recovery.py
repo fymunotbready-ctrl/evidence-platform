@@ -143,7 +143,7 @@ class MfaRecoveryHttpTests(unittest.TestCase):
 
         # generate recovery codes
         code, out = self.post_json("/api/mfa/recovery-codes", owner_h,
-                                   {"count": 3})
+                                   {"password": password, "count": 3})
         self.assertEqual(code, 200, out)
         payload = json.loads(out)
         codes = payload.get("codes") or payload.get("recovery_codes")
@@ -168,7 +168,8 @@ class MfaRecoveryHttpTests(unittest.TestCase):
 
         # regeneration invalidates old codes
         code, out = self.post_json("/api/mfa/recovery-codes", owner_h,
-                                   {"action": "regenerate", "count": 2})
+                                   {"password": password, "action": "regenerate",
+                                    "count": 2})
         self.assertEqual(code, 200, out)
         new_codes = json.loads(out).get("codes") or json.loads(out).get("recovery_codes")
         self.assertEqual(len(new_codes), 2)
