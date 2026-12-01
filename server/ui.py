@@ -79,11 +79,24 @@ th { color:var(--muted); font-weight:600; font-size:12px; text-transform:upperca
         <div><label for="ws">Workspace</label><input type="text" id="ws" autocomplete="organization"></div>
         <div><label for="user">Username</label><input type="text" id="user" autocomplete="username"></div>
         <div><label for="pass">Password</label><input type="password" id="pass" autocomplete="current-password"></div>
+        <div><label for="mfa">MFA code (if enrolled)</label><input type="text" id="mfa" autocomplete="one-time-code" placeholder="123456"></div>
         <button id="login" type="submit">Sign in</button>
       </div>
     </form>
     <p class="hint">Accounts are created by your workspace admin. Every answer you approve is
       recorded against your account, not against a typed name.</p>
+    <hr style="border:none;border-top:1px solid var(--line);margin:14px 0">
+    <h2 style="margin-top:0">Reset password (email)</h2>
+    <div class="row">
+      <div><label for="pr-ws">Workspace</label><input type="text" id="pr-ws"></div>
+      <div><label for="pr-user">Username</label><input type="text" id="pr-user"></div>
+      <button id="pr-request" type="button">Request reset</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <div><label for="pr-token">Reset token</label><input type="text" id="pr-token"></div>
+      <div><label for="pr-new">New password</label><input type="password" id="pr-new" autocomplete="new-password"></div>
+      <button id="pr-confirm" type="button">Confirm reset</button>
+    </div>
     <hr style="border:none;border-top:1px solid var(--line);margin:14px 0">
     <h2 style="margin-top:0">Create a workspace</h2>
     <form id="signup-form" autocomplete="on">
@@ -129,6 +142,24 @@ th { color:var(--muted); font-weight:600; font-size:12px; text-transform:upperca
       </div>
     </form>
     <p class="hint">Changing your password signs out your other sessions and keeps this one open.</p>
+    <hr style="border:none;border-top:1px solid var(--line);margin:14px 0">
+    <h3 style="margin-top:0">Multi-factor authentication</h3>
+    <p class="meta" id="mfa-status">MFA: unknown</p>
+    <div id="mfa-setup-box" hidden>
+      <p class="meta" id="mfa-secret"></p>
+      <div class="row">
+        <div><label for="mfa-code">Verification code</label><input type="text" id="mfa-code" placeholder="123456"></div>
+        <button id="mfa-verify" type="button">Enable MFA</button>
+      </div>
+    </div>
+    <div class="buttons">
+      <button id="mfa-start" type="button">Set up MFA</button>
+      <button id="mfa-disable" type="button" class="ghost small">Disable MFA</button>
+    </div>
+    <div class="row" style="margin-top:8px" id="mfa-disable-box" hidden>
+      <div><label for="mfa-disable-pass">Current password</label><input type="password" id="mfa-disable-pass"></div>
+      <div><label for="mfa-disable-code">Code</label><input type="text" id="mfa-disable-code"></div>
+    </div>
   </section>
 
   <section id="settings-panel" hidden>
@@ -362,6 +393,7 @@ JS = r"""(function () {
     el("pol-upload-row").hidden = !canReview();
     el("run-start-row").hidden = !canReview();
     el("pass").value = "";
+    mfaStatus();
   }
 
   function load() {
@@ -498,7 +530,7 @@ JS = r"""(function () {
 
   function login() {
     var body = { workspace: (el("ws").value || "").trim(), username: (el("user").value || "").trim(),
-                 password: el("pass").value || "" };
+                 password: el("pass").value || "", mfa_code: (el("mfa") ? el("mfa").value : "") || "" };
     if (!body.workspace || !body.username || !body.password) {
       return show("Workspace, username and password are required.", "warn");
     }
@@ -537,6 +569,57 @@ JS = r"""(function () {
       if (err.status === 403) { return show("That current password is not right.", "bad"); }
       showErr(err);
     });
+  }
+
+  function mfaStatus() {
+    api("/api/mfa/status").then(function (d) {
+      el("mfa-status").textContent = "MFA: " + (d.enabled ? "enabled" : "not enabled");
+      el("mfa-setup-box").hidden = true;
+    }).catch(function () { el("mfa-status").textContent = "MFA: unknown"; });
+  }
+  function mfaStart() {
+    api("/api/mfa/setup", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+      .then(function (d) {
+        el("mfa-secret").textContent = "Secret: " + d.secret + " (add to your authenticator)";
+        el("mfa-setup-box").hidden = false;
+      }).catch(showErr);
+  }
+  function mfaVerify() {
+    var code = el("mfa-code").value || "";
+    api("/api/mfa/verify", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: code }) }).then(function () {
+      el("mfa-code").value = "";
+      show("MFA enabled.", "ok");
+      mfaStatus();
+    }).catch(showErr);
+  }
+  function mfaDisable() {
+    var pass = el("mfa-disable-pass").value || "";
+    var code = el("mfa-disable-code").value || "";
+    el("mfa-disable-box").hidden = false;
+    if (!pass || !code) { return show("Enter password and code to disable MFA.", "warn"); }
+    api("/api/mfa/disable", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: pass, code: code }) }).then(function () {
+      el("mfa-disable-pass").value = ""; el("mfa-disable-code").value = "";
+      show("MFA disabled.", "ok");
+      mfaStatus();
+    }).catch(showErr);
+  }
+  function requestPasswordReset() {
+    var body = { workspace: (el("pr-ws").value || "").trim(), username: (el("pr-user").value || "").trim() };
+    api("/api/password-reset/request", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body) }).then(function (d) {
+      if (d.token) { el("pr-token").value = d.token; }
+      show("Reset requested. Check email or use the token shown.", "ok");
+    }).catch(showErr);
+  }
+  function confirmPasswordReset() {
+    var body = { token: (el("pr-token").value || "").trim(), new_password: el("pr-new").value || "" };
+    api("/api/password-reset/confirm", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body) }).then(function () {
+      el("pr-token").value = ""; el("pr-new").value = "";
+      show("Password reset. You can sign in now.", "ok");
+    }).catch(showErr);
   }
 
   function downloadAudit() {
@@ -1005,6 +1088,11 @@ JS = r"""(function () {
   function wire() {
     el("login-form").addEventListener("submit", function (ev) { ev.preventDefault(); login(); });
     el("pw-form").addEventListener("submit", function (ev) { ev.preventDefault(); changePassword(); });
+    if (el("mfa-start")) { el("mfa-start").addEventListener("click", mfaStart); }
+    if (el("mfa-verify")) { el("mfa-verify").addEventListener("click", mfaVerify); }
+    if (el("mfa-disable")) { el("mfa-disable").addEventListener("click", mfaDisable); }
+    if (el("pr-request")) { el("pr-request").addEventListener("click", requestPasswordReset); }
+    if (el("pr-confirm")) { el("pr-confirm").addEventListener("click", confirmPasswordReset); }
     el("audit-dl").addEventListener("click", downloadAudit);
     el("signout").addEventListener("click", logout);
     el("pol-upload").addEventListener("click", uploadPolicies);

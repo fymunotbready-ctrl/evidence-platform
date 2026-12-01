@@ -12,6 +12,7 @@ Files (mode 0600):
 Passwords are stored as scrypt hashes. Session tokens are random and stored
 only as SHA-256 digests, so a copied data directory cannot be replayed.
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -59,6 +60,40 @@ def _dummy():
     if _DUMMY is None:
         _DUMMY = hash_password(secrets.token_hex(16))
     return _DUMMY
+
+
+def totp_secret():
+    """Generate a base32 TOTP secret (no padding), RFC 6238."""
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def _totp_at(secret, counter):
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    msg = counter.to_bytes(8, "big")
+    h = hmac.new(key, msg, hashlib.sha1).digest()
+    off = h[-1] & 0x0F
+    code = ((h[off] & 0x7F) << 24 | h[off + 1] << 16 |
+            h[off + 2] << 8 | h[off + 3]) % 1000000
+    return "%06d" % code
+
+
+def totp_code(secret, when=None):
+    if when is None:
+        when = time.time()
+    return _totp_at(secret, int(when) // 30)
+
+
+def verify_totp(secret, code, window=1):
+    if not secret or not code:
+        return False
+    code = str(code).strip().replace(" ", "")
+    if not code.isdigit() or len(code) != 6:
+        return False
+    now = int(time.time())
+    for step in range(-window, window + 1):
+        if hmac.compare_digest(_totp_at(secret, now // 30 + step), code):
+            return True
+    return False
 
 
 def new_password():
@@ -136,6 +171,8 @@ def list_users(data_root, workspace):
     for username, u in sorted(users.items()):
         out.append({"username": username, "name": u.get("name", username),
                     "role": u.get("role", "viewer"),
+                    "email": u.get("email"),
+                    "mfa_enabled": bool(u.get("mfa_enabled")),
                     "disabled": bool(u.get("disabled")),
                     "created": u.get("created")})
     return out
@@ -147,11 +184,12 @@ def get_user(data_root, workspace, username):
     if not u:
         return None
     return {"username": username, "name": u.get("name", username),
-            "role": u.get("role", "viewer"), "disabled": bool(u.get("disabled")),
-            "id": u.get("id")}
+            "role": u.get("role", "viewer"), "email": u.get("email"),
+            "mfa_enabled": bool(u.get("mfa_enabled")),
+            "disabled": bool(u.get("disabled")), "id": u.get("id")}
 
 
-def create_user(data_root, workspace, username, role, name=None, password=None):
+def create_user(data_root, workspace, username, role, name=None, password=None, email=None):
     username = (username or "").strip().lower()
     if not USER_RE.match(username):
         raise ValueError("username must be 2-32 characters: a-z, 0-9, dot, dash, underscore")
@@ -170,11 +208,14 @@ def create_user(data_root, workspace, username, role, name=None, password=None):
             raise ValueError("That username already exists")
         users[username] = {"id": "u_" + secrets.token_hex(6), "name": name,
                            "role": role, "pw": hash_password(password),
+                           "email": (email or "").strip().lower() or None,
+                           "mfa_secret": None, "mfa_enabled": False,
+                           "mfa_pending_secret": None,
                            "disabled": False, "created": int(time.time())}
         os.makedirs(os.path.dirname(path), exist_ok=True)
         _write_private(path, users)
     return {"username": username, "id": users[username]["id"], "role": role,
-            "name": name}, password
+            "name": name, "email": users[username].get("email")}, password
 
 
 def reset_password(data_root, workspace, username):
@@ -330,6 +371,140 @@ def change_password(data_root, workspace, username, current, new):
             return False
         user["pw"] = hash_password(new)
         _write_private(path, users)
+    return True
+
+
+def _users(data_root, workspace):
+    return _read_json(users_path(data_root, workspace), {})
+
+
+def get_mfa_secret(data_root, workspace, username):
+    users = _read_json(users_path(data_root, workspace), {})
+    u = users.get(username)
+    return (u or {}).get("mfa_secret")
+
+
+def mfa_status(data_root, workspace, username):
+    users = _users(data_root, workspace)
+    u = users.get(username)
+    if not u:
+        return None
+    return {"enabled": bool(u.get("mfa_enabled")),
+            "has_pending": bool(u.get("mfa_pending_secret")),
+            "has_secret": bool(u.get("mfa_secret"))}
+
+
+def mfa_setup(data_root, workspace, username):
+    secret = totp_secret()
+    path = users_path(data_root, workspace)
+    with LOCK:
+        users = _read_json(path, {})
+        if username not in users:
+            raise KeyError(username)
+        users[username]["mfa_pending_secret"] = secret
+        _write_private(path, users)
+    return secret
+
+
+def mfa_verify_setup(data_root, workspace, username, code):
+    path = users_path(data_root, workspace)
+    with LOCK:
+        users = _read_json(path, {})
+        u = users.get(username)
+        if not u:
+            raise KeyError(username)
+        secret = u.get("mfa_pending_secret")
+        if not secret or not verify_totp(secret, code):
+            return False
+        u["mfa_secret"] = secret
+        u["mfa_enabled"] = True
+        u.pop("mfa_pending_secret", None)
+        _write_private(path, users)
+    return True
+
+
+def mfa_disable(data_root, workspace, username, password, code):
+    path = users_path(data_root, workspace)
+    with LOCK:
+        users = _read_json(path, {})
+        u = users.get(username)
+        if not u:
+            raise KeyError(username)
+        if not check_password(password or "", u.get("pw")):
+            return False
+        if u.get("mfa_enabled") and u.get("mfa_secret"):
+            if not verify_totp(u.get("mfa_secret"), code):
+                return False
+        u["mfa_enabled"] = False
+        u.pop("mfa_secret", None)
+        u.pop("mfa_pending_secret", None)
+        _write_private(path, users)
+    return True
+
+
+def _resets_path(data_root):
+    return os.path.join(data_root, "password_resets.json")
+
+
+def create_password_reset(data_root, workspace, username):
+    """Create a reset token. Returns the plaintext token, or None if no such active user."""
+    users = _read_json(users_path(data_root, workspace), {})
+    u = users.get(username)
+    if not u or u.get("disabled"):
+        return None
+    token = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    path = _resets_path(data_root)
+    now = time.time()
+    with LOCK:
+        resets = _read_json(path, {})
+        resets = {k: v for k, v in resets.items()
+                  if not v.get("used") and v.get("exp", 0) > now}
+        resets[digest] = {"workspace": workspace, "username": username,
+                          "exp": now + 3600, "used": False}
+        os.makedirs(data_root, exist_ok=True)
+        _write_private(path, resets)
+    return token
+
+
+def find_user_by_email(data_root, workspace, email):
+    email = (email or "").strip().lower()
+    if not email:
+        return None
+    for username, u in _read_json(users_path(data_root, workspace), {}).items():
+        if (u.get("email") or "").lower() == email and not u.get("disabled"):
+            return username
+    return None
+
+
+def confirm_password_reset(data_root, token, new_password):
+    if not isinstance(new_password, str) or len(new_password) < 10:
+        raise ValueError("new password must be at least 10 characters")
+    if len(new_password) > 200:
+        raise ValueError("new password must be at most 200 characters")
+    digest = hashlib.sha256((token or "").encode()).hexdigest()
+    path = _resets_path(data_root)
+    now = time.time()
+    with LOCK:
+        resets = _read_json(path, {})
+        rec = resets.get(digest)
+        if not rec or rec.get("used") or rec.get("exp", 0) <= now:
+            return False
+        ws = rec.get("workspace")
+        username = rec.get("username")
+        if not ws or not username:
+            return False
+        upath = users_path(data_root, ws)
+        users = _read_json(upath, {})
+        u = users.get(username)
+        if not u or u.get("disabled"):
+            return False
+        u["pw"] = hash_password(new_password)
+        _write_private(upath, users)
+        rec["used"] = True
+        resets[digest] = rec
+        _write_private(path, resets)
+    delete_sessions_for(data_root, ws, username=username)
     return True
 
 

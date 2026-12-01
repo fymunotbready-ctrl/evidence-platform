@@ -110,11 +110,11 @@ questionnaires, which have never been run through it.
 - Not a certification, audit opinion or guarantee that an answer is correct. Every
   export is a draft a named human approved; approve/reject/edit is recorded in a
   tamper-evident audit log.
-- SSO (trusted-header and OIDC authorization-code login) and SCIM v2 provisioning are
-  implemented; MFA and email delivery are not. Webhooks are signed (HMAC-SHA256) and
-  retried with a dead-letter log. Self-serve signup exists, but there is no
-  billing or emailed password reset; users change their own password in the console, and
-  an admin can reset one for them.
+- SSO (trusted-header and OIDC authorization-code login), TOTP MFA, SCIM v2
+  provisioning and emailed password reset are implemented. Webhooks are signed
+  (HMAC-SHA256) and retried with a dead-letter log. Self-serve signup exists, but
+  there is no billing; users can reset their own password by email or change it in
+  the console, and an admin can reset one for them.
 - No independent penetration test or security certification. The threat model is a
   design review, not a third-party test.
 - The legal drafts are not reviewed by counsel, and the operator's entity name,

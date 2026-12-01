@@ -395,6 +395,11 @@ class Handler(BaseHTTPRequestHandler):
         rd = re.fullmatch(r"/api/runs/([0-9a-f]{32})/diff/([0-9a-f]{32})", self.path)
         if rd:
             return self._run_diff(t, rd.group(1), rd.group(2))
+        if self.path == "/api/mfa/status":
+            user = self._auth()
+            if not user:
+                return self._send(401, {"error": "Sign in first"})
+            return self._send(200, auth.mfa_status(root(), user["workspace"], user["username"]) or {})
         if self.path == "/api/users":
             if not auth.at_least(user["role"], "admin"):
                 return self._send(403, {"error": "Admins only"})
@@ -442,6 +447,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._create_workspace()
             if self.path == "/api/signup":
                 return self._signup()
+            if self.path in ("/api/password-reset/request", "/api/auth/password-reset/request"):
+                return self._password_reset_request()
+            if self.path in ("/api/password-reset/confirm", "/api/auth/password-reset/confirm", "/api/password-reset"):
+                return self._password_reset_confirm()
             if self.path == "/api/sso/header/login":
                 return self._sso_header_login()
             user = self._auth()
@@ -454,6 +463,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._logout(user)
             if self.path == "/api/me/password":
                 return self._change_password(user)
+            if self.path == "/api/mfa/setup":
+                return self._mfa_setup(user)
+            if self.path == "/api/mfa/verify":
+                return self._mfa_verify(user)
+            if self.path == "/api/mfa/disable":
+                return self._mfa_disable(user)
             if self.path == "/api/policies":
                 if not self._need("reviewer"):
                     return
@@ -622,6 +637,7 @@ class Handler(BaseHTTPRequestHandler):
         ws = str(body.get("workspace", "")).strip()
         username = str(body.get("username", "")).strip()
         password = str(body.get("password", ""))
+        mfa_code = str(body.get("mfa_code") or body.get("totp") or "").strip()
         ip = self._ip()
         if not _allow(self.server, "login:" + ip,
                       int(os.environ.get("EP_RATE_LOGIN", "30")), 900):
@@ -639,6 +655,14 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 STATS["login_failed"] += 1
             return self._send(401, {"error": "Wrong workspace, username or password"})
+        # MFA gate: password alone is not enough for an enrolled account.
+        u = auth.get_user(root(), ws, user["username"])
+        if u and u.get("mfa_enabled"):
+            if not mfa_code or not auth.verify_totp(
+                    auth.get_mfa_secret(root(), ws, user["username"]),
+                    mfa_code):
+                return self._send(401, {"error": "MFA code required or invalid",
+                                        "mfa_required": True})
         ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
         token = auth.issue_session(root(), user, ttl_hours * 3600)
         with LOCK:
@@ -664,7 +688,8 @@ class Handler(BaseHTTPRequestHandler):
         created, password = auth.create_user(root(), user["workspace"],
                                              body.get("username", ""),
                                              body.get("role", "viewer"),
-                                             body.get("name"))
+                                             body.get("name"), None,
+                                             body.get("email"))
         self._audit(user, "user_created", {"username": created["username"],
                                            "role": created["role"]})
         return self._send(201, {"user": created, "password": password,
@@ -777,7 +802,8 @@ class Handler(BaseHTTPRequestHandler):
                       if u["role"] == "admin" and not u["disabled"]]
             if active:
                 return self._send(409, {"error": "Workspace exists; sign in instead"})
-            created, issued = auth.create_user(root(), name, username, "admin", owner_name, password)
+            created, issued = auth.create_user(root(), name, username, "admin", owner_name, password,
+                                              body.get("email") if isinstance(body, dict) else None)
             os.makedirs(tenant_dir(name, "policies"), exist_ok=True)
             # Seed a starter policy so the first run reaches "aha".
             starter = tenant_dir(name, "policies", "security_policy.md")
@@ -813,6 +839,113 @@ class Handler(BaseHTTPRequestHandler):
         self._audit(user, "password_changed", {})
         return self._send(200, {"changed": True, "session": token}, headers={
             "Set-Cookie": self._cookie(token, ttl_hours * 3600)})
+
+    def _mfa_setup(self, user):
+        import urllib.parse
+        secret = auth.mfa_setup(root(), user["workspace"], user["username"])
+        issuer = "EvidencePlatform"
+        account = "%s:%s" % (user["workspace"], user["username"])
+        otpauth = ("otpauth://totp/%s?secret=%s&issuer=%s&algorithm=SHA1&digits=6&period=30"
+                   % (urllib.parse.quote(account), secret, urllib.parse.quote(issuer)))
+        return self._send(200, {"secret": secret, "otpauth_uri": otpauth})
+
+    def _mfa_verify(self, user):
+        body = json.loads(self._body() or b"{}")
+        ok = auth.mfa_verify_setup(root(), user["workspace"], user["username"],
+                                  body.get("code") or body.get("mfa_code") or "")
+        if not ok:
+            return self._send(400, {"error": "Invalid MFA code"})
+        return self._send(200, {"enabled": True})
+
+    def _mfa_disable(self, user):
+        body = json.loads(self._body() or b"{}")
+        ok = auth.mfa_disable(root(), user["workspace"], user["username"],
+                              body.get("password") or body.get("current_password") or "",
+                              body.get("code") or body.get("mfa_code") or "")
+        if not ok:
+            return self._send(400, {"error": "Could not disable MFA (check password and code)"})
+        return self._send(200, {"disabled": True})
+
+    def _send_email(self, to, subject, body):
+        host = os.environ.get("EP_SMTP_HOST")
+        if not host:
+            return False
+        import smtplib
+        from email.message import EmailMessage
+        port = int(os.environ.get("EP_SMTP_PORT", "587"))
+        user = os.environ.get("EP_SMTP_USER")
+        password = os.environ.get("EP_SMTP_PASS")
+        sender = os.environ.get("EP_SMTP_FROM") or user or "noreply@localhost"
+        msg = EmailMessage()
+        msg["From"] = sender
+        msg["To"] = to
+        msg["Subject"] = subject
+        msg.set_content(body)
+        try:
+            if os.environ.get("EP_SMTP_SSL") == "1":
+                with smtplib.SMTP_SSL(host, port, timeout=15) as s:
+                    if user and password:
+                        s.login(user, password)
+                    s.send_message(msg)
+            else:
+                with smtplib.SMTP(host, port, timeout=15) as s:
+                    if os.environ.get("EP_SMTP_TLS", "1") != "0":
+                        s.starttls()
+                    if user and password:
+                        s.login(user, password)
+                    s.send_message(msg)
+            return True
+        except Exception as e:
+            print("email send failed:", type(e).__name__, file=sys.stderr, flush=True)
+            return False
+
+    def _password_reset_request(self):
+        try:
+            body = json.loads(self._body() or b"{}")
+        except ValueError:
+            raise ValueError("Body must be JSON")
+        ws = str(body.get("workspace") or "").strip()
+        username = str(body.get("username") or "").strip().lower()
+        email = body.get("email")
+        if not TENANT_RE.match(ws):
+            return self._send(200, {"requested": True})
+        # resolve username from email when provided
+        if not username and email:
+            username = auth.find_user_by_email(root(), ws, email) or ""
+        token = None
+        if username:
+            token = auth.create_password_reset(root(), ws, username)
+        recipient = None
+        if token and username:
+            u = auth.get_user(root(), ws, username)
+            recipient = (u or {}).get("email") or (email if isinstance(email, str) else None)
+        if token and recipient:
+            base = os.environ.get("EP_PUBLIC_URL") or ""
+            link = (base.rstrip("/") + "/?reset_token=" + token) if base else token
+            self._send_email(recipient, "Password reset",
+                            "Use this token to reset your password (valid 1 hour):\n\n" + token +
+                            "\n\nOr open: " + link)
+        resp = {"requested": True}
+        # In dev/unconfigured mode, return the token so the flow can be completed
+        # without an SMTP server. Production with SMTP configured never returns it.
+        if token and (not os.environ.get("EP_SMTP_HOST")
+                      or os.environ.get("EP_PASSWORD_RESET_DEV") == "1"):
+            resp["token"] = token
+        return self._send(200, resp)
+
+    def _password_reset_confirm(self):
+        try:
+            body = json.loads(self._body() or b"{}")
+        except ValueError:
+            raise ValueError("Body must be JSON")
+        token = str(body.get("token") or body.get("reset_token") or "").strip()
+        new_password = body.get("new_password") or body.get("password")
+        if not token or not new_password:
+            return self._send(400, {"error": "token and new_password are required"})
+        ok = auth.confirm_password_reset(root(), token, new_password)
+        if not ok:
+            return self._send(400, {"error": "Invalid or expired reset token"})
+        return self._send(200, {"reset": True})
 
     def _policy_hashes(self, t):
         import hashlib
@@ -937,7 +1070,7 @@ class Handler(BaseHTTPRequestHandler):
             username = "user-" + username[:20]
         user = auth.get_user(root(), ws, username)
         if not user:
-            created, _pw = auth.create_user(root(), ws, username, "reviewer", remote)
+            created, _pw = auth.create_user(root(), ws, username, "reviewer", remote, None, remote if "@" in remote else None)
             user = created
         if user.get("disabled"):
             return self._send(403, {"error": "Account disabled"})
@@ -1085,23 +1218,29 @@ class Handler(BaseHTTPRequestHandler):
         access_token = tokens.get("access_token")
         if not access_token:
             return self._redirect("/?sso_error=" + urllib.parse.quote("No access token"))
-        # userinfo
+        # Optional nonce check against the (unverified) id_token payload. We do
+        # not trust it for identity; userinfo is authoritative. A mismatch still
+        # aborts the flow.
+        idt = tokens.get("id_token")
+        if idt and idt.count(".") == 2 and nonce:
+            try:
+                import base64 as _b64
+                seg = idt.split(".")[1]
+                seg += "=" * (-len(seg) % 4)
+                payload = json.loads(_b64.urlsafe_b64decode(seg))
+                if payload.get("nonce") is not None and not secrets.compare_digest(
+                        str(payload.get("nonce")), str(nonce)):
+                    return self._redirect("/?sso_error=" + urllib.parse.quote("OIDC nonce mismatch"))
+            except Exception:
+                pass
+        # userinfo (authoritative)
         info = {}
         try:
             req = urllib.request.Request(userinfo_ep, headers={"Authorization": "Bearer " + access_token})
             with urllib.request.urlopen(req, timeout=15) as r:
                 info = json.load(r)
         except Exception:
-            # fallback: decode id_token payload (unverified) if present
-            idt = tokens.get("id_token")
-            if idt and idt.count(".") == 2:
-                try:
-                    import base64 as _b64
-                    seg = idt.split(".")[1]
-                    seg += "=" * (-len(seg) % 4)
-                    info = json.loads(_b64.urlsafe_b64decode(seg))
-                except Exception:
-                    info = {}
+            info = {}
         if not info:
             return self._redirect("/?sso_error=" + urllib.parse.quote("No user info"))
         # map user
@@ -1123,13 +1262,13 @@ class Handler(BaseHTTPRequestHandler):
         if not user:
             try:
                 created, _pw = auth.create_user(root(), ws, username, "reviewer",
-                                                info.get("name") or (email or username))
+                                                info.get("name") or (email or username), None, email)
                 user = created
             except Exception:
                 # username collision: append suffix
                 username = (base[:24] + "-" + secrets.token_hex(3))[:32]
                 created, _pw = auth.create_user(root(), ws, username, "reviewer",
-                                                info.get("name") or (email or username))
+                                                info.get("name") or (email or username), None, email)
                 user = created
         if user.get("disabled"):
             return self._redirect("/?sso_error=" + urllib.parse.quote("Account disabled"))
@@ -1364,6 +1503,10 @@ class Handler(BaseHTTPRequestHandler):
                 existing = existing[-100:]
                 with open(dl, "w") as f:
                     json.dump(existing, f)
+                try:
+                    os.chmod(dl, 0o600)
+                except OSError:
+                    pass
             except Exception:
                 pass
 
