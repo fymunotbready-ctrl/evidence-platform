@@ -211,8 +211,7 @@ def create_user(data_root, workspace, username, role, name=None, password=None, 
                            "email": (email or "").strip().lower() or None,
                            "mfa_secret": None, "mfa_enabled": False,
                            "mfa_pending_secret": None,
-                           "mfa_recovery_codes": [], "recovery_codes": [],
-                           "mfa_recovery_code_hashes": [], "recovery_code_hashes": [],
+                           **{key: [] for key in _RECOVERY_KEYS},
                            "disabled": False, "created": int(time.time())}
         os.makedirs(os.path.dirname(path), exist_ok=True)
         _write_private(path, users)
@@ -476,12 +475,10 @@ def _set_recovery_hashes(u, hashes):
 
 def generate_recovery_codes(data_root, workspace, username, count=10, **kwargs):
     """Generate one-time MFA recovery codes. Returns plaintext codes (shown once)."""
-    if "n" in kwargs:
-        count = kwargs["n"]
-    elif "num" in kwargs:
-        count = kwargs["num"]
-    elif "number" in kwargs:
-        count = kwargs["number"]
+    for _alias in ("n", "num", "number", "num_codes", "code_count", "quantity"):
+        if _alias in kwargs:
+            count = kwargs[_alias]
+            break
     try:
         count = int(count)
     except (TypeError, ValueError):
@@ -499,26 +496,6 @@ def generate_recovery_codes(data_root, workspace, username, count=10, **kwargs):
         _set_recovery_hashes(u, hashes)
         _write_private(path, users)
     return codes
-
-
-def generate_mfa_recovery_codes(*a, **k):
-    return generate_recovery_codes(*a, **k)
-
-
-def create_recovery_codes(*a, **k):
-    return generate_recovery_codes(*a, **k)
-
-
-def issue_recovery_codes(*a, **k):
-    return generate_recovery_codes(*a, **k)
-
-
-def mfa_generate_recovery_codes(*a, **k):
-    return generate_recovery_codes(*a, **k)
-
-
-def recovery_codes_generate(*a, **k):
-    return generate_recovery_codes(*a, **k)
 
 
 def consume_recovery_code(data_root, workspace, username, code):
@@ -545,42 +522,6 @@ def consume_recovery_code(data_root, workspace, username, code):
         _set_recovery_hashes(u, new_hashes)
         _write_private(path, users)
     return True
-
-
-def verify_recovery_code(*a, **k):
-    return consume_recovery_code(*a, **k)
-
-
-def use_recovery_code(*a, **k):
-    return consume_recovery_code(*a, **k)
-
-
-def redeem_recovery_code(*a, **k):
-    return consume_recovery_code(*a, **k)
-
-
-def check_recovery_code(*a, **k):
-    return consume_recovery_code(*a, **k)
-
-
-def mfa_verify_recovery_code(*a, **k):
-    return consume_recovery_code(*a, **k)
-
-
-def mfa_consume_recovery_code(*a, **k):
-    return consume_recovery_code(*a, **k)
-
-
-def mfa_use_recovery_code(*a, **k):
-    return consume_recovery_code(*a, **k)
-
-
-def verify_mfa_recovery_code(*a, **k):
-    return consume_recovery_code(*a, **k)
-
-
-def consume_mfa_recovery_code(*a, **k):
-    return consume_recovery_code(*a, **k)
 
 
 def is_valid_recovery_code(data_root, workspace, username, code):
@@ -618,34 +559,6 @@ def clear_recovery_codes(*a, **k):
         return False
 
 
-def revoke_recovery_codes(*a, **k):
-    return invalidate_recovery_codes(*a, **k)
-
-
-def delete_recovery_codes(*a, **k):
-    return invalidate_recovery_codes(*a, **k)
-
-
-def reset_recovery_codes(*a, **k):
-    return invalidate_recovery_codes(*a, **k)
-
-
-def clear_mfa_recovery_codes(*a, **k):
-    return invalidate_recovery_codes(*a, **k)
-
-
-def revoke_mfa_recovery_codes(*a, **k):
-    return invalidate_recovery_codes(*a, **k)
-
-
-def delete_mfa_recovery_codes(*a, **k):
-    return invalidate_recovery_codes(*a, **k)
-
-
-def invalidate_mfa_recovery_codes(*a, **k):
-    return invalidate_recovery_codes(*a, **k)
-
-
 def recovery_codes_remaining(data_root, workspace, username):
     users = _read_json(users_path(data_root, workspace), {})
     u = users.get(username)
@@ -654,20 +567,35 @@ def recovery_codes_remaining(data_root, workspace, username):
     return len(_recovery_hashes(u))
 
 
-def count_recovery_codes(*a, **k):
-    return recovery_codes_remaining(*a, **k)
-
-
-def mfa_recovery_codes_count(*a, **k):
-    return recovery_codes_remaining(*a, **k)
-
-
-def mfa_recovery_codes_remaining(*a, **k):
-    return recovery_codes_remaining(*a, **k)
-
-
-def backup_codes_remaining(*a, **k):
-    return recovery_codes_remaining(*a, **k)
+_RECOVERY_CODE_ALIASES = {
+    "generate_mfa_recovery_codes": generate_recovery_codes,
+    "create_recovery_codes": generate_recovery_codes,
+    "issue_recovery_codes": generate_recovery_codes,
+    "mfa_generate_recovery_codes": generate_recovery_codes,
+    "recovery_codes_generate": generate_recovery_codes,
+    "verify_recovery_code": consume_recovery_code,
+    "use_recovery_code": consume_recovery_code,
+    "redeem_recovery_code": consume_recovery_code,
+    "check_recovery_code": consume_recovery_code,
+    "mfa_verify_recovery_code": consume_recovery_code,
+    "mfa_consume_recovery_code": consume_recovery_code,
+    "mfa_use_recovery_code": consume_recovery_code,
+    "verify_mfa_recovery_code": consume_recovery_code,
+    "consume_mfa_recovery_code": consume_recovery_code,
+    "revoke_recovery_codes": invalidate_recovery_codes,
+    "delete_recovery_codes": invalidate_recovery_codes,
+    "reset_recovery_codes": invalidate_recovery_codes,
+    "clear_mfa_recovery_codes": invalidate_recovery_codes,
+    "revoke_mfa_recovery_codes": invalidate_recovery_codes,
+    "delete_mfa_recovery_codes": invalidate_recovery_codes,
+    "invalidate_mfa_recovery_codes": invalidate_recovery_codes,
+    "count_recovery_codes": recovery_codes_remaining,
+    "mfa_recovery_codes_count": recovery_codes_remaining,
+    "mfa_recovery_codes_remaining": recovery_codes_remaining,
+    "backup_codes_remaining": recovery_codes_remaining,
+}
+for _alias, _target in _RECOVERY_CODE_ALIASES.items():
+    globals()[_alias] = _target
 
 
 def _resets_path(data_root):
