@@ -58,7 +58,8 @@ boundary. Anyone with root on the host can read every workspace.
 - No independent penetration test has been performed. The table above is a design
   review, not a test by a third party.
 - No vulnerability scanning, WAF, IDS or runtime anomaly detection.
-- No MFA, SSO, SCIM or password policy beyond a minimum length.
+- MFA is not implemented. SSO (trusted-header and OIDC code exchange) and SCIM v2
+  provisioning are implemented. Password policy is a minimum length only.
 - No at-rest encryption of the data directory beyond whatever the host disk provides.
 - No formal backup encryption; snapshots are mode 0600 on the host disk.
 - No multi-region replication, no tested disaster recovery.

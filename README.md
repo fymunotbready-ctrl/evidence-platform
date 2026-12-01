@@ -110,8 +110,9 @@ questionnaires, which have never been run through it.
 - Not a certification, audit opinion or guarantee that an answer is correct. Every
   export is a draft a named human approved; approve/reject/edit is recorded in a
   tamper-evident audit log.
-- SSO (trusted-header IdP login) and SCIM v2 provisioning are implemented; OIDC code
-  exchange, MFA and email delivery are not. Self-serve signup exists, but there is no
+- SSO (trusted-header and OIDC authorization-code login) and SCIM v2 provisioning are
+  implemented; MFA and email delivery are not. Webhooks are signed (HMAC-SHA256) and
+  retried with a dead-letter log. Self-serve signup exists, but there is no
   billing or emailed password reset; users change their own password in the console, and
   an admin can reset one for them.
 - No independent penetration test or security certification. The threat model is a

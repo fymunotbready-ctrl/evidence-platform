@@ -873,7 +873,8 @@ JS = r"""(function () {
     if (!url) { return show("Enter a webhook URL.", "warn"); }
     var events = (el("wh-events").value || "finalize").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
     api("/api/webhooks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: url, events: events }) })
-      .then(function () { show("Webhook added.", "ok"); el("wh-url").value = ""; loadWebhooks(); })
+      .then(function (d) { show("Webhook added" + (d.secret ? ": secret " + d.secret + " (shown once)" : "") + ".", "ok");
+        el("wh-url").value = ""; loadWebhooks(); })
       .catch(showErr);
   }
 

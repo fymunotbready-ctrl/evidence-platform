@@ -347,6 +347,12 @@ class Handler(BaseHTTPRequestHandler):
             # signed-out visit is not a failed sign-in attempt.
             user = self._auth()
             return self._send(200, {"user": self._public(user) if user else None})
+        if self.path.startswith("/api/sso/oidc/"):
+            if self.path.startswith("/api/sso/oidc/start"):
+                return self._sso_oidc_start()
+            if self.path.startswith("/api/sso/oidc/callback"):
+                return self._sso_oidc_callback()
+            return self._send(404, {"error": "Not found"})
         user = self._auth()
         if not user:
             return self._send(401, {"error": "Sign in first"})
@@ -942,6 +948,202 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"session": token, "user": self._public(u)},
                           headers={"Set-Cookie": self._cookie(token, ttl_hours * 3600)})
 
+    def _oidc_cfg(self, t):
+        p = tenant_dir(t, "sso.json")
+        cfg = {}
+        if os.path.isfile(p):
+            try:
+                with open(p) as f:
+                    cfg = json.load(f)
+            except (ValueError, OSError):
+                cfg = {}
+        return cfg
+
+    def _raw_cookie(self, name, value, max_age, secure=False):
+        bits = ["%s=%s" % (name, value), "Path=/", "HttpOnly",
+                "SameSite=Lax", "Max-Age=%d" % max_age]
+        if secure or self.headers.get("X-Forwarded-Proto", "").lower() == "https":
+            bits.append("Secure")
+        return "; ".join(bits)
+
+    def _redirect(self, location, cookies=None):
+        self.send_response(302)
+        self.send_header("Location", location)
+        for c in (cookies or []):
+            self.send_header("Set-Cookie", c)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def _cookie_value(self, name):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == name:
+                return v
+        return None
+
+    def _oidc_discovery(self, issuer):
+        url = issuer.rstrip("/") + "/.well-known/openid-configuration"
+        try:
+            with urllib.request.urlopen(url, timeout=10) as r:
+                return json.load(r)
+        except Exception:
+            return {}
+
+    def _sso_oidc_start(self):
+        from urllib.parse import urlencode, urlparse, parse_qs
+        qs = parse_qs(urlparse(self.path).query)
+        ws = (qs.get("workspace", [""])[0] or "").strip()
+        if not TENANT_RE.match(ws):
+            return self._send(400, {"error": "Invalid workspace"})
+        cfg = self._oidc_cfg(ws)
+        if cfg.get("mode") != "oidc" or not cfg.get("enabled"):
+            return self._send(400, {"error": "OIDC SSO not enabled for this workspace"})
+        issuer = (cfg.get("issuer") or "").strip()
+        client_id = (cfg.get("client_id") or "").strip()
+        if not issuer or not client_id:
+            return self._send(400, {"error": "OIDC issuer and client_id required"})
+        redirect_uri = (cfg.get("redirect_uri") or "").strip()
+        if not redirect_uri:
+            host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
+            scheme = "https" if self.headers.get("X-Forwarded-Proto", "").lower() == "https" else "http"
+            redirect_uri = "%s://%s/api/sso/oidc/callback" % (scheme, host.split(",")[0].strip())
+        disc = self._oidc_discovery(issuer)
+        auth_ep = disc.get("authorization_endpoint") or (issuer.rstrip("/") + "/authorize")
+        state = secrets.token_urlsafe(24)
+        nonce = secrets.token_urlsafe(24)
+        import base64 as _b64
+        verifier = secrets.token_urlsafe(64)
+        challenge = _b64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        params = {
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": "openid profile email",
+            "state": state,
+            "nonce": nonce,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+        url = auth_ep + "?" + urlencode(params)
+        secure = self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        cookies = [
+            self._raw_cookie("ep_oidc_state", state, 600, secure),
+            self._raw_cookie("ep_oidc_ws", ws, 600, secure),
+            self._raw_cookie("ep_oidc_nonce", nonce, 600, secure),
+            self._raw_cookie("ep_oidc_cv", verifier, 600, secure),
+            self._raw_cookie("ep_oidc_ru", redirect_uri, 600, secure),
+        ]
+        return self._redirect(url, cookies)
+
+    def _sso_oidc_callback(self):
+        import urllib.request
+        from urllib.parse import urlparse, parse_qs, urlencode
+        qs = parse_qs(urlparse(self.path).query)
+        error = qs.get("error", [None])[0]
+        if error:
+            desc = qs.get("error_description", [error])[0]
+            return self._redirect("/?sso_error=" + urllib.parse.quote(desc))
+        code = qs.get("code", [None])[0]
+        state = qs.get("state", [None])[0]
+        if not code or not state:
+            return self._send(400, {"error": "Missing code or state"})
+        st = self._cookie_value("ep_oidc_state")
+        ws = self._cookie_value("ep_oidc_ws")
+        nonce = self._cookie_value("ep_oidc_nonce")
+        verifier = self._cookie_value("ep_oidc_cv")
+        redirect_uri = self._cookie_value("ep_oidc_ru")
+        if not st or not secrets.compare_digest(st, state) or not ws or not TENANT_RE.match(ws):
+            return self._send(400, {"error": "Invalid or expired SSO state"})
+        cfg = self._oidc_cfg(ws)
+        if cfg.get("mode") != "oidc" or not cfg.get("enabled"):
+            return self._send(400, {"error": "OIDC SSO not enabled"})
+        issuer = (cfg.get("issuer") or "").strip()
+        client_id = (cfg.get("client_id") or "").strip()
+        client_secret = (cfg.get("client_secret") or "").strip()
+        if not redirect_uri:
+            host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
+            scheme = "https" if self.headers.get("X-Forwarded-Proto", "").lower() == "https" else "http"
+            redirect_uri = "%s://%s/api/sso/oidc/callback" % (scheme, host.split(",")[0].strip())
+        disc = self._oidc_discovery(issuer)
+        token_ep = disc.get("token_endpoint") or (issuer.rstrip("/") + "/token")
+        userinfo_ep = disc.get("userinfo_endpoint") or (issuer.rstrip("/") + "/userinfo")
+        # exchange code
+        body = {"grant_type": "authorization_code", "code": code,
+                "redirect_uri": redirect_uri, "client_id": client_id,
+                "code_verifier": verifier or ""}
+        if client_secret:
+            body["client_secret"] = client_secret
+        try:
+            data = urllib.parse.urlencode(body).encode()
+            req = urllib.request.Request(token_ep, data=data,
+                                        headers={"Content-Type": "application/x-www-form-urlencoded"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                tokens = json.load(r)
+        except Exception as e:
+            return self._redirect("/?sso_error=" + urllib.parse.quote("Token exchange failed"))
+        access_token = tokens.get("access_token")
+        if not access_token:
+            return self._redirect("/?sso_error=" + urllib.parse.quote("No access token"))
+        # userinfo
+        info = {}
+        try:
+            req = urllib.request.Request(userinfo_ep, headers={"Authorization": "Bearer " + access_token})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                info = json.load(r)
+        except Exception:
+            # fallback: decode id_token payload (unverified) if present
+            idt = tokens.get("id_token")
+            if idt and idt.count(".") == 2:
+                try:
+                    import base64 as _b64
+                    seg = idt.split(".")[1]
+                    seg += "=" * (-len(seg) % 4)
+                    info = json.loads(_b64.urlsafe_b64decode(seg))
+                except Exception:
+                    info = {}
+        if not info:
+            return self._redirect("/?sso_error=" + urllib.parse.quote("No user info"))
+        # map user
+        import re as _re
+        email = info.get("email")
+        subject = str(info.get("sub") or info.get("id") or email or "user")
+        if email:
+            base = str(email).split("@", 1)[0]
+        else:
+            base = subject
+        base = _re.sub(r"[^a-z0-9._-]", "", str(base).lower())
+        if not base or not base[0].isalnum():
+            base = "user-" + base
+        base = base[:32]
+        if not auth.USER_RE.match(base):
+            base = "user-" + secrets.token_hex(4)
+        username = base
+        user = auth.get_user(root(), ws, username)
+        if not user:
+            try:
+                created, _pw = auth.create_user(root(), ws, username, "reviewer",
+                                                info.get("name") or (email or username))
+                user = created
+            except Exception:
+                # username collision: append suffix
+                username = (base[:24] + "-" + secrets.token_hex(3))[:32]
+                created, _pw = auth.create_user(root(), ws, username, "reviewer",
+                                                info.get("name") or (email or username))
+                user = created
+        if user.get("disabled"):
+            return self._redirect("/?sso_error=" + urllib.parse.quote("Account disabled"))
+        u = {"workspace": ws, "user_id": user["id"], "username": username,
+             "name": user.get("name", username), "role": user.get("role", "reviewer")}
+        ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
+        token = auth.issue_session(root(), u, ttl_hours * 3600)
+        secure = self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        cookies = [self._cookie(token, ttl_hours * 3600)]
+        # clear oidc cookies
+        for name in ("ep_oidc_state", "ep_oidc_ws", "ep_oidc_nonce", "ep_oidc_cv", "ep_oidc_ru"):
+            cookies.append(self._raw_cookie(name, "", 0, secure))
+        return self._redirect("/", cookies)
+
     def _required_approvals(self, t):
         p = tenant_dir(t, "approvals.json")
         try:
@@ -1053,7 +1255,12 @@ class Handler(BaseHTTPRequestHandler):
                     data = json.load(f)
             except (OSError, ValueError):
                 data = []
-        return self._send(200, {"webhooks": data})
+        out = []
+        for h in data:
+            out.append({"id": h.get("id"), "url": h.get("url"),
+                        "events": h.get("events"), "created": h.get("created"),
+                        "has_secret": bool(h.get("secret"))})
+        return self._send(200, {"webhooks": out})
 
     def _webhooks_create(self, t):
         body = json.loads(self._body() or b"{}")
@@ -1063,7 +1270,9 @@ class Handler(BaseHTTPRequestHandler):
         events = body.get("events") or ["finalize"]
         import secrets
         wid = secrets.token_hex(6)
-        hook = {"id": wid, "url": url, "events": events, "created": int(time.time())}
+        secret = secrets.token_hex(32)
+        hook = {"id": wid, "url": url, "events": events, "created": int(time.time()),
+                "secret": secret}
         p = tenant_dir(t, "webhooks.json")
         os.makedirs(os.path.dirname(p), exist_ok=True)
         existing = []
@@ -1076,7 +1285,10 @@ class Handler(BaseHTTPRequestHandler):
         existing.append(hook)
         with open(p, "w") as f:
             json.dump(existing, f, indent=2)
-        return self._send(201, hook)
+        os.chmod(p, 0o600)
+        return self._send(201, {"id": wid, "url": url, "events": events,
+                                "secret": secret,
+                                "note": "Shown once; use it to verify X-EP-Signature"})
 
     def _webhooks_delete(self, t, wid):
         p = tenant_dir(t, "webhooks.json")
@@ -1103,20 +1315,57 @@ class Handler(BaseHTTPRequestHandler):
                 hooks = json.load(f)
         except (OSError, ValueError):
             return
-        import threading, urllib.request
+        import threading
         for h in hooks:
             if event not in (h.get("events") or []):
                 continue
-            url = h.get("url")
-            def _send(u=url, pl=payload):
-                try:
-                    req = urllib.request.Request(u, data=json.dumps(pl).encode(),
-                                                headers={"Content-Type": "application/json"},
-                                                method="POST")
-                    urllib.request.urlopen(req, timeout=10)
-                except Exception:
-                    pass
-            threading.Thread(target=_send, daemon=True).start()
+            threading.Thread(target=self._deliver_webhook,
+                             args=(t, h, event, payload), daemon=True).start()
+
+    def _deliver_webhook(self, t, hook, event, payload):
+        import hmac, hashlib, urllib.request, time as _t
+        url = hook.get("url")
+        secret = hook.get("secret") or ""
+        body = json.dumps({"event": event, "data": payload}).encode()
+        ts = str(int(_t.time()))
+        mac = hmac.new(secret.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "EvidencePlatform-Webhook/1",
+            "X-EP-Event": event,
+            "X-EP-Timestamp": ts,
+            "X-EP-Signature": "sha256=" + mac,
+            "X-EP-Delivery": secrets.token_hex(8),
+        }
+        ok = False
+        for attempt in range(3):
+            try:
+                req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    if 200 <= getattr(resp, "status", 200) < 300:
+                        ok = True
+                        break
+            except Exception:
+                pass
+            _t.sleep(2 ** attempt)
+        if not ok:
+            try:
+                dl = tenant_dir(t, "webhook_failures.json")
+                existing = []
+                if os.path.isfile(dl):
+                    try:
+                        with open(dl) as f:
+                            existing = json.load(f)
+                    except (OSError, ValueError):
+                        existing = []
+                existing.append({"hook_id": hook.get("id"), "url": url,
+                                "event": event, "failed_at": int(_t.time()),
+                                "attempts": 3})
+                existing = existing[-100:]
+                with open(dl, "w") as f:
+                    json.dump(existing, f)
+            except Exception:
+                pass
 
     def _federation_get(self, t):
         import modules.cybersecurity.federated as FED
