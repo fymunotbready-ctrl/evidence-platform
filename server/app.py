@@ -922,10 +922,13 @@ class Handler(BaseHTTPRequestHandler):
         # resolve username from email when provided
         if not username and email:
             username = auth.find_user_by_email(root(), ws, email) or ""
-        # Per-account throttle so one address cannot flood a single account even
-        # from many IPs (subject to the IP limit above).
-        if username:
-            account_key = "reset-req-acct:%s:%s" % (ws, username)
+        # Throttle by the requested account identifier (resolved username, or
+        # the supplied email/username when no account matches) so the response
+        # cannot be used to enumerate which accounts exist: an unknown
+        # identifier consumes the same budget as a real one.
+        acct_id = username or (email.strip().lower() if isinstance(email, str) else "")
+        if acct_id:
+            account_key = "reset-req-acct:%s:%s" % (ws, acct_id)
             if not _allow(self.server, account_key,
                           int(os.environ.get("EP_RATE_PASSWORD_RESET_ACCOUNT",
                               os.environ.get("EP_RATE_RESET_ACCOUNT",
