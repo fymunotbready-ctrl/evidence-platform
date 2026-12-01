@@ -820,16 +820,13 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError):
                 stored = {}
         cur = {}
-        if os.path.isdir(d):
-            for name in os.listdir(d):
-                p = os.path.join(d, name)
-                if not os.path.isfile(p) or name.startswith("."):
-                    continue
-                h = hashlib.sha256()
-                with open(p, "rb") as f:
-                    for chunk in iter(lambda: f.read(65536), b""):
-                        h.update(chunk)
-                cur[name] = h.hexdigest()
+        for name in self._policy_files(t):
+            p = os.path.join(d, name)
+            h = hashlib.sha256()
+            with open(p, "rb") as f:
+                for chunk in iter(lambda: f.read(65536), b""):
+                    h.update(chunk)
+            cur[name] = h.hexdigest()
         return stored, cur
 
     def _policy_changes(self, t):
@@ -1426,10 +1423,17 @@ class Handler(BaseHTTPRequestHandler):
                 "});</script></body></html>")
         return self._send(200, raw=html.encode(), ctype="text/html; charset=utf-8")
 
+    def _policy_files(self, t):
+        """Policy documents on disk, excluding hidden/dot files (e.g. .hashes.json)."""
+        d = tenant_dir(t, "policies")
+        if not os.path.isdir(d):
+            return []
+        return sorted(n for n in os.listdir(d)
+                      if not n.startswith(".") and os.path.isfile(os.path.join(d, n)))
+
     def _workspace(self, t, user):
         """What the console shows: documents on file and recent runs."""
-        pd = tenant_dir(t, "policies")
-        policies = sorted(os.listdir(pd)) if os.path.isdir(pd) else []
+        policies = self._policy_files(t)
         entries = []
         rd = tenant_dir(t, "runs")
         if os.path.isdir(rd):
@@ -1476,8 +1480,7 @@ class Handler(BaseHTTPRequestHandler):
         ext = os.path.splitext(name)[1].lower()
         if ext not in Q_EXT:
             raise ValueError("Questionnaire must be .xlsx, .docx or .csv")
-        pol = tenant_dir(t, "policies")
-        policies = sorted(os.listdir(pol)) if os.path.isdir(pol) else []
+        policies = self._policy_files(t)
         if not policies:
             raise ValueError("Upload policy documents first")
         run_id = uuid.uuid4().hex
@@ -1505,6 +1508,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not qs:
                         raise ValueError("No questions found in the file")
                     eng = _engine(t)
+                    pol = tenant_dir(t, "policies")
                     for p in policies:
                         eng.ingest(os.path.join(pol, p))
                     results = _answer_all(eng, t, qs)

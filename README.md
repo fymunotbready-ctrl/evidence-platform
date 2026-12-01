@@ -110,9 +110,10 @@ questionnaires, which have never been run through it.
 - Not a certification, audit opinion or guarantee that an answer is correct. Every
   export is a draft a named human approved; approve/reject/edit is recorded in a
   tamper-evident audit log.
-- No SSO, SCIM or MFA yet: sign-in is a workspace, a username and a password. There is
-  no self-serve signup, billing or email, so there is no emailed reset link; users change
-  their own password in the console, and an admin can reset one for them.
+- SSO (trusted-header IdP login) and SCIM v2 provisioning are implemented; OIDC code
+  exchange, MFA and email delivery are not. Self-serve signup exists, but there is no
+  billing or emailed password reset; users change their own password in the console, and
+  an admin can reset one for them.
 - No independent penetration test or security certification. The threat model is a
   design review, not a third-party test.
 - The legal drafts are not reviewed by counsel, and the operator's entity name,

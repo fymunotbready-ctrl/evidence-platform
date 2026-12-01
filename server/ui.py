@@ -84,6 +84,17 @@ th { color:var(--muted); font-weight:600; font-size:12px; text-transform:upperca
     </form>
     <p class="hint">Accounts are created by your workspace admin. Every answer you approve is
       recorded against your account, not against a typed name.</p>
+    <hr style="border:none;border-top:1px solid var(--line);margin:14px 0">
+    <h2 style="margin-top:0">Create a workspace</h2>
+    <form id="signup-form" autocomplete="on">
+      <div class="row">
+        <div><label for="su-ws">Workspace</label><input type="text" id="su-ws" autocomplete="organization" placeholder="acme"></div>
+        <div><label for="su-user">Username</label><input type="text" id="su-user" autocomplete="username" placeholder="owner"></div>
+        <div><label for="su-name">Display name</label><input type="text" id="su-name" autocomplete="name" placeholder="Workspace owner"></div>
+        <div><label for="su-pass">Password (10+ chars)</label><input type="password" id="su-pass" autocomplete="new-password"></div>
+        <button id="signup" type="submit">Create workspace</button>
+      </div>
+    </form>
   </section>
 
   <section id="team-panel" hidden>
@@ -120,6 +131,85 @@ th { color:var(--muted); font-weight:600; font-size:12px; text-transform:upperca
     <p class="hint">Changing your password signs out your other sessions and keeps this one open.</p>
   </section>
 
+  <section id="settings-panel" hidden>
+    <h2>Workspace settings (admin)</h2>
+    <div class="row">
+      <div><label for="llm-provider">LLM provider</label><select id="llm-provider"><option value="">(default)</option><option value="off">off</option><option value="mock">mock</option><option value="local">local</option><option value="hosted">hosted</option></select></div>
+      <div><label for="llm-url">URL</label><input type="text" id="llm-url" placeholder="http://localhost:11434"></div>
+      <div><label for="llm-model">Model</label><input type="text" id="llm-model"></div>
+      <div><label for="llm-key">API key</label><input type="password" id="llm-key"></div>
+      <div><label for="llm-local">Local only</label><select id="llm-local"><option value="">(unset)</option><option value="true">true</option><option value="false">false</option></select></div>
+    </div>
+    <div class="buttons"><button id="llm-save">Save LLM config</button><button class="ghost small" id="llm-load">Reload</button></div>
+    <div class="row" style="margin-top:12px">
+      <div><label for="apr">Required approvals per answer</label><input type="number" id="apr" min="1" max="10" value="1"></div>
+      <button id="apr-save">Save approvals</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <div><label for="sso-mode">SSO mode</label><select id="sso-mode"><option value="">(none)</option><option value="header">trusted-header</option><option value="oidc">oidc (config only)</option></select></div>
+      <div><label for="sso-issuer">Issuer</label><input type="text" id="sso-issuer"></div>
+      <div><label for="sso-client">Client ID</label><input type="text" id="sso-client"></div>
+      <div><label for="sso-redirect">Redirect URI</label><input type="text" id="sso-redirect"></div>
+      <div><label for="sso-enabled">Enabled</label><select id="sso-enabled"><option value="">(unset)</option><option value="true">true</option><option value="false">false</option></select></div>
+    </div>
+    <div class="buttons"><button id="sso-save">Save SSO config</button></div>
+    <div class="row" style="margin-top:12px">
+      <div><label>Federation (shared answer memory)</label><select id="fed-enabled"><option value="false">disabled</option><option value="true">enabled</option></select></div>
+      <button id="fed-save">Save federation</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <div><label>SCIM token</label><span class="pw" id="scim-tok">(not configured)</span></div>
+      <button id="scim-rotate">Rotate SCIM token</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <div><label for="ak-name">API key name</label><input type="text" id="ak-name" placeholder="ci-bot"></div>
+      <div><label for="ak-role">Role</label><select id="ak-role"><option value="reviewer">reviewer</option><option value="viewer">viewer</option><option value="admin">admin</option></select></div>
+      <div><label for="ak-user">Username (optional)</label><input type="text" id="ak-user"></div>
+      <button id="ak-create">Create API key</button>
+    </div>
+    <ul class="plain" id="ak-list"></ul>
+    <div class="row" style="margin-top:12px">
+      <div><label for="wh-url">Webhook URL</label><input type="text" id="wh-url" placeholder="https://example.com/hook"></div>
+      <div><label for="wh-events">Events (comma)</label><input type="text" id="wh-events" value="finalize"></div>
+      <button id="wh-create">Add webhook</button>
+    </div>
+    <ul class="plain" id="wh-list"></ul>
+  </section>
+
+  <section id="connectors-panel" hidden>
+    <h2>Connectors (import questions / push answers)</h2>
+    <div class="row">
+      <div><label for="conn-name">Connector</label><select id="conn-name"><option value="generic_csv_url">generic_csv_url</option><option value="generic_json_url">generic_json_url</option></select></div>
+      <div><label for="conn-params">Params (JSON)</label><input type="text" id="conn-params" placeholder='{"url":"..."}'></div>
+    </div>
+    <div class="buttons"><button id="conn-import">Import questions</button></div>
+    <p class="meta" id="conn-result"></p>
+  </section>
+
+  <section id="policy-changes-panel" hidden>
+    <h2>Policy changes since last acceptance</h2>
+    <div class="buttons"><button class="ghost small" id="pc-refresh">Refresh</button><button id="pc-accept">Accept current policies</button></div>
+    <p class="meta" id="pc-new"></p>
+    <p class="meta" id="pc-changed"></p>
+    <p class="meta" id="pc-deleted"></p>
+    <p class="meta" id="pc-unchanged"></p>
+  </section>
+
+  <section id="sme-panel" hidden>
+    <h2>SME questions for selected run</h2>
+    <div class="row">
+      <div><label for="sme-run">Run id</label><input type="text" id="sme-run"></div>
+      <button id="sme-load">Load</button>
+    </div>
+    <div id="sme-items"></div>
+    <div class="buttons"><button id="sme-save">Save answers</button></div>
+  </section>
+
+  <section id="trust-panel" hidden>
+    <h2>Trust center</h2>
+    <p class="hint">Public answers for your workspace: <a id="trust-link" target="_blank" rel="noopener">/trust/&lt;workspace&gt;</a></p>
+  </section>
+
   <section id="pol-panel" hidden>
     <h2>Policy documents</h2>
     <ul class="plain" id="policies"></ul>
@@ -146,6 +236,24 @@ th { color:var(--muted); font-weight:600; font-size:12px; text-transform:upperca
       <tbody id="runs"></tbody>
     </table>
     <p class="hint">Nothing is exportable until every flagged answer has a human decision.</p>
+  </section>
+
+  <section id="run-tools-panel" hidden>
+    <h2>Run snapshot &amp; diff</h2>
+    <div class="row">
+      <div><label for="snap-run">Snapshot run id</label><input type="text" id="snap-run"></div>
+      <button id="snap-load">Load snapshot</button>
+    </div>
+    <p class="meta" id="snap-info"></p>
+    <div id="snap-items"></div>
+    <hr style="border:none;border-top:1px solid var(--line);margin:14px 0">
+    <div class="row">
+      <div><label for="diff-a">From run id</label><input type="text" id="diff-a"></div>
+      <div><label for="diff-b">To run id</label><input type="text" id="diff-b"></div>
+      <button id="diff-run">Compare runs</button>
+    </div>
+    <p class="meta" id="diff-summary"></p>
+    <div id="diff-items"></div>
   </section>
 
   <section id="review-panel" hidden>
@@ -224,7 +332,9 @@ JS = r"""(function () {
     el("signout").hidden = true;
     el("login-panel").hidden = false;
     el("pass").value = "";
-    ["team-panel", "account-panel", "pol-panel", "run-panel", "runs-panel", "review-panel"].forEach(function (id) {
+    ["team-panel", "account-panel", "pol-panel", "run-panel", "runs-panel", "review-panel",
+     "settings-panel", "connectors-panel", "policy-changes-panel", "sme-panel", "trust-panel",
+     "run-tools-panel"].forEach(function (id) {
       el(id).hidden = true;
     });
   }
@@ -239,6 +349,13 @@ JS = r"""(function () {
                                     ") in workspace " + user.workspace + ".";
     el("pw-user").value = user.username;
     el("team-panel").hidden = !isAdmin();
+    el("settings-panel").hidden = !isAdmin();
+    el("connectors-panel").hidden = !canReview();
+    el("policy-changes-panel").hidden = false;
+    el("run-tools-panel").hidden = false;
+    el("pc-accept").hidden = !canReview();
+    el("sme-panel").hidden = !canReview();
+    el("trust-panel").hidden = false;
     el("pol-panel").hidden = false;
     el("run-panel").hidden = !canReview();
     el("runs-panel").hidden = false;
@@ -277,7 +394,9 @@ JS = r"""(function () {
       if (ai.error) {
         show("AI check is misconfigured (" + ai.error + "). Answers will be held for human review.", "bad");
       }
-      if (isAdmin()) { loadTeam(); }
+      if (isAdmin()) { loadTeam(); loadSettings(); }
+      loadPolicyChanges();
+      loadTrust();
       if (currentRun) { openRun(currentRun); }
     }).catch(function (err) {
       if (err.status === 401) { signedOut(); }
@@ -566,6 +685,7 @@ JS = r"""(function () {
 
   function openRun(runId) {
     currentRun = runId;
+    el("sme-run").value = runId;
     api("/api/runs/" + runId + "/review").then(function (data) {
       currentFinalized = !!data.finalized;
       el("review-panel").hidden = false;
@@ -620,6 +740,267 @@ JS = r"""(function () {
     });
   }
 
+  function signup() {
+    var body = { workspace: (el("su-ws").value || "").trim().toLowerCase(),
+                 username: (el("su-user").value || "").trim().toLowerCase() || "owner",
+                 name_display: (el("su-name").value || "").trim(),
+                 password: el("su-pass").value || "" };
+    if (!body.workspace) { return show("Enter a workspace name.", "warn"); }
+    if (!body.password || body.password.length < 10) { return show("Password must be at least 10 characters.", "warn"); }
+    api("/api/signup", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body) }).then(function (res) {
+      clearMsg();
+      el("ws").value = res.workspace;
+      el("user").value = res.username;
+      show("Workspace created. Signing you in...", "ok");
+      signedIn(res.user);
+      return load();
+    }).catch(showErr);
+  }
+
+  function loadSettings() {
+    if (!isAdmin()) { return; }
+    api("/api/llm/config").then(function (d) {
+      var c = d.config || {};
+      el("llm-provider").value = c.provider || "";
+      el("llm-url").value = c.url || "";
+      el("llm-model").value = c.model || "";
+      el("llm-key").value = "";
+      el("llm-local").value = (c.local_only === true) ? "true" : (c.local_only === false ? "false" : "");
+    }).catch(function () {});
+    api("/api/approvals").then(function (d) { el("apr").value = d.required || 1; }).catch(function () {});
+    api("/api/federation").then(function (d) { el("fed-enabled").value = d.enabled ? "true" : "false"; }).catch(function () {});
+    api("/api/sso/config").then(function (d) {
+      var c = d.config || {};
+      el("sso-mode").value = c.mode || "";
+      el("sso-issuer").value = c.issuer || "";
+      el("sso-client").value = c.client_id || "";
+      el("sso-redirect").value = c.redirect_uri || "";
+      el("sso-enabled").value = (c.enabled === true) ? "true" : (c.enabled === false ? "false" : "");
+    }).catch(function () {});
+    api("/api/scim/token").then(function (d) { el("scim-tok").textContent = d.token || "(not configured)"; }).catch(function () {});
+    loadApiKeys(); loadWebhooks();
+  }
+
+  function saveLlm() {
+    var body = {};
+    var p = el("llm-provider").value; if (p) body.provider = p;
+    var u = el("llm-url").value.trim(); if (u) body.url = u;
+    var m = el("llm-model").value.trim(); if (m) body.model = m;
+    var k = el("llm-key").value; if (k) body.key = k;
+    var l = el("llm-local").value; if (l) body.local_only = (l === "true");
+    api("/api/llm/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then(function () { show("LLM config saved.", "ok"); el("llm-key").value = ""; })
+      .catch(showErr);
+  }
+
+  function saveApprovals() {
+    var n = parseInt(el("apr").value, 10) || 1;
+    api("/api/approvals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ required: n }) })
+      .then(function (d) { show("Required approvals set to " + d.required + ".", "ok"); })
+      .catch(showErr);
+  }
+
+  function saveSso() {
+    var body = {};
+    var m = el("sso-mode").value; if (m) body.mode = m;
+    var i = el("sso-issuer").value.trim(); if (i) body.issuer = i;
+    var c = el("sso-client").value.trim(); if (c) body.client_id = c;
+    var r = el("sso-redirect").value.trim(); if (r) body.redirect_uri = r;
+    var e = el("sso-enabled").value; if (e) body.enabled = (e === "true");
+    api("/api/sso/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then(function () { show("SSO config saved.", "ok"); })
+      .catch(showErr);
+  }
+
+  function saveFederation() {
+    var enabled = el("fed-enabled").value === "true";
+    api("/api/federation", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: enabled }) })
+      .then(function (d) { show("Federation " + (d.enabled ? "enabled" : "disabled") + ".", "ok"); })
+      .catch(showErr);
+  }
+
+  function rotateScim() {
+    api("/api/scim/token", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+      .then(function (d) { el("scim-tok").textContent = d.token; show("SCIM token rotated.", "ok"); })
+      .catch(showErr);
+  }
+
+  function loadApiKeys() {
+    api("/api/api-keys").then(function (d) {
+      var ul = el("ak-list"); ul.textContent = "";
+      (d.keys || []).forEach(function (k) {
+        var li = document.createElement("li");
+        li.textContent = k.name + " (" + k.role + ", " + k.username + ")";
+        var b = document.createElement("button"); b.textContent = "Revoke"; b.className = "small danger";
+        b.onclick = function () { api("/api/api-keys/" + encodeURIComponent(k.id), { method: "DELETE" })
+          .then(function () { show("Revoked " + k.name, "ok"); loadApiKeys(); }).catch(showErr); };
+        li.appendChild(b);
+        ul.appendChild(li);
+      });
+    }).catch(function () {});
+  }
+
+  function createApiKey() {
+    var body = { name: (el("ak-name").value || "").trim() || "api-key",
+                 role: el("ak-role").value,
+                 username: (el("ak-user").value || "").trim() };
+    api("/api/api-keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then(function (d) {
+        show("API key created: " + d.key + " (shown once)", "ok");
+        el("ak-name").value = ""; el("ak-user").value = "";
+        loadApiKeys();
+      }).catch(showErr);
+  }
+
+  function loadWebhooks() {
+    api("/api/webhooks").then(function (d) {
+      var ul = el("wh-list"); ul.textContent = "";
+      (d.webhooks || []).forEach(function (w) {
+        var li = document.createElement("li");
+        li.textContent = w.url + " [" + (w.events || []).join(",") + "]";
+        var b = document.createElement("button"); b.textContent = "Delete"; b.className = "small danger";
+        b.onclick = function () { api("/api/webhooks/" + encodeURIComponent(w.id), { method: "DELETE" })
+          .then(function () { show("Deleted webhook", "ok"); loadWebhooks(); }).catch(showErr); };
+        li.appendChild(b);
+        ul.appendChild(li);
+      });
+    }).catch(function () {});
+  }
+
+  function createWebhook() {
+    var url = (el("wh-url").value || "").trim();
+    if (!url) { return show("Enter a webhook URL.", "warn"); }
+    var events = (el("wh-events").value || "finalize").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+    api("/api/webhooks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: url, events: events }) })
+      .then(function () { show("Webhook added.", "ok"); el("wh-url").value = ""; loadWebhooks(); })
+      .catch(showErr);
+  }
+
+  function loadPolicyChanges() {
+    api("/api/policies/changes").then(function (d) {
+      el("pc-new").textContent = "New: " + (d.new || []).join(", ");
+      el("pc-changed").textContent = "Changed: " + (d.changed || []).join(", ");
+      el("pc-deleted").textContent = "Deleted: " + (d.deleted || []).join(", ");
+      el("pc-unchanged").textContent = "Unchanged: " + (d.unchanged || []).join(", ");
+    }).catch(function () {});
+  }
+
+  function acceptPolicies() {
+    api("/api/policies/accept", { method: "POST" }).then(function (d) {
+      show("Accepted " + d.accepted + " policy file(s).", "ok"); loadPolicyChanges();
+    }).catch(showErr);
+  }
+
+  function importConnector() {
+    var name = el("conn-name").value;
+    var params = {};
+    try { params = JSON.parse(el("conn-params").value || "{}"); }
+    catch (e) { return show("Params must be valid JSON.", "warn"); }
+    show("Importing...", "");
+    api("/api/connectors/import", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ connector: name, params: params }) }).then(function (d) {
+      el("conn-result").textContent = "Imported " + d.count + " question(s).";
+      show("Imported " + d.count + " question(s).", "ok");
+    }).catch(showErr);
+  }
+
+  function loadSnapshot() {
+    var rid = (el("snap-run").value || "").trim();
+    if (!rid) { return show("Enter a run id.", "warn"); }
+    api("/api/runs/" + rid + "/snapshot").then(function (d) {
+      el("snap-info").textContent = "Run " + rid.slice(0, 8) + " - as of " + new Date(d.as_of * 1000).toLocaleString() +
+        " - " + (d.results || []).length + " question(s)" + (d.finalized ? " - finalized" : "");
+      var box = el("snap-items"); box.textContent = "";
+      (d.results || []).forEach(function (r) {
+        var div = document.createElement("div");
+        div.className = "item";
+        var q = document.createElement("q"); q.textContent = r.question || "(no question)";
+        div.appendChild(q);
+        var ans = document.createElement("div"); ans.className = "ans";
+        ans.textContent = r.final_answer ? r.final_answer : (r.suggested_answer || r.answer || "(no answer)");
+        div.appendChild(ans);
+        var meta = document.createElement("div"); meta.className = "meta";
+        meta.textContent = "status: " + (r.verification || r.status || "-") +
+          (r.needs_review ? " - needs review" : "");
+        div.appendChild(meta);
+        box.appendChild(div);
+      });
+    }).catch(showErr);
+  }
+
+  function runDiff() {
+    var a = (el("diff-a").value || "").trim();
+    var b = (el("diff-b").value || "").trim();
+    if (!a || !b) { return show("Enter both run ids.", "warn"); }
+    api("/api/runs/" + a + "/diff/" + b).then(function (d) {
+      el("diff-summary").textContent = (d.total || 0) + " change(s) from " + a.slice(0, 8) + " to " + b.slice(0, 8) + ".";
+      var box = el("diff-items"); box.textContent = "";
+      (d.changes || []).forEach(function (c) {
+        var div = document.createElement("div");
+        div.className = "item";
+        var q = document.createElement("q"); q.textContent = (c.question || "(no question)") + " - " + (c.change || "");
+        div.appendChild(q);
+        if (c.before !== null && c.before !== undefined) {
+          var before = document.createElement("div"); before.className = "ans";
+          before.textContent = "Before: " + (c.before_status ? ("[" + c.before_status + "] ") : "") + c.before;
+          div.appendChild(before);
+        }
+        if (c.after !== null && c.after !== undefined) {
+          var after = document.createElement("div"); after.className = "ans";
+          after.textContent = "After: " + (c.after_status ? ("[" + c.after_status + "] ") : "") + c.after;
+          div.appendChild(after);
+        }
+        box.appendChild(div);
+      });
+      if (!(d.changes || []).length) {
+        var p = document.createElement("p"); p.className = "hint"; p.textContent = "No changes between these runs.";
+        box.appendChild(p);
+      }
+    }).catch(showErr);
+  }
+
+  function loadTrust() {
+    if (!me) { return; }
+    var link = el("trust-link");
+    link.href = "/trust/" + encodeURIComponent(me.workspace);
+    link.textContent = "/trust/" + me.workspace;
+  }
+
+  function loadSme() {
+    var rid = (el("sme-run").value || "").trim();
+    if (!rid) { return; }
+    api("/api/runs/" + rid + "/sme-questions").then(function (d) {
+      var box = el("sme-items"); box.textContent = "";
+      (d.questions || []).forEach(function (q) {
+        var div = document.createElement("div");
+        var p = document.createElement("p"); p.textContent = q.question; p.style.fontWeight = "600";
+        div.appendChild(p);
+        var ta = document.createElement("textarea");
+        ta.value = q.answer || "";
+        ta.setAttribute("data-q", q.question);
+        div.appendChild(ta);
+        var meta = document.createElement("p"); meta.className = "meta"; meta.textContent = "status: " + (q.status || "open");
+        div.appendChild(meta);
+        box.appendChild(div);
+      });
+    }).catch(showErr);
+  }
+
+  function saveSme() {
+    var rid = (el("sme-run").value || "").trim();
+    if (!rid) { return show("Enter a run id.", "warn"); }
+    var answers = {};
+    el("sme-items").querySelectorAll("textarea").forEach(function (ta) {
+      var v = ta.value.trim();
+      if (v) { answers[ta.getAttribute("data-q")] = v; }
+    });
+    api("/api/runs/" + rid + "/sme-questions", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ answers: answers }) }).then(function (d) {
+      show("Saved " + d.saved + " SME answer(s).", "ok");
+    }).catch(showErr);
+  }
+
   function wire() {
     el("login-form").addEventListener("submit", function (ev) { ev.preventDefault(); login(); });
     el("pw-form").addEventListener("submit", function (ev) { ev.preventDefault(); changePassword(); });
@@ -628,6 +1009,22 @@ JS = r"""(function () {
     el("pol-upload").addEventListener("click", uploadPolicies);
     el("run-start").addEventListener("click", startRun);
     el("nadd").addEventListener("click", addUser);
+    el("signup-form").addEventListener("submit", function (ev) { ev.preventDefault(); signup(); });
+    el("llm-save").addEventListener("click", saveLlm);
+    el("llm-load").addEventListener("click", loadSettings);
+    el("apr-save").addEventListener("click", saveApprovals);
+    el("sso-save").addEventListener("click", saveSso);
+    el("fed-save").addEventListener("click", saveFederation);
+    el("scim-rotate").addEventListener("click", rotateScim);
+    el("ak-create").addEventListener("click", createApiKey);
+    el("wh-create").addEventListener("click", createWebhook);
+    el("pc-refresh").addEventListener("click", loadPolicyChanges);
+    el("pc-accept").addEventListener("click", acceptPolicies);
+    el("conn-import").addEventListener("click", importConnector);
+    el("sme-load").addEventListener("click", loadSme);
+    el("sme-save").addEventListener("click", saveSme);
+    el("snap-load").addEventListener("click", loadSnapshot);
+    el("diff-run").addEventListener("click", runDiff);
     el("finalize").addEventListener("click", function () {
       if (currentRun) { finalizeRun(currentRun); }
     });
