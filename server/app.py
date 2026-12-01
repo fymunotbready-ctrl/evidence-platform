@@ -244,6 +244,10 @@ class Handler(BaseHTTPRequestHandler):
         if not auth.at_least(user["role"], role):
             self._send(403, {"error": "Your role (%s) cannot do that" % user["role"]})
             return None
+        if auth.requires_mfa(user["role"]) and not auth.mfa_enrolled(
+                root(), user["workspace"], user["username"]):
+            self._send(403, {"error": "MFA enrollment is required for this role"})
+            return None
         return user
 
     def _same_origin(self):
@@ -400,6 +404,15 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 return self._send(401, {"error": "Sign in first"})
             return self._send(200, auth.mfa_status(root(), user["workspace"], user["username"]) or {})
+        if self.path == "/api/sessions":
+            user = self._auth()
+            if not user:
+                return self._send(401, {"error": "Sign in first"})
+            if auth.at_least(user["role"], "admin"):
+                sessions = auth.list_sessions(root(), user["workspace"])
+            else:
+                sessions = auth.list_sessions(root(), user["workspace"], user["username"])
+            return self._send(200, {"sessions": sessions})
         _MFA_RECOVERY_GET = {"/api/mfa/recovery-codes", "/api/mfa/recovery_codes",
                              "/api/mfa/recovery", "/api/mfa/backup-codes",
                              "/api/mfa/backup_codes", "/api/mfa/recovery-codes/status",
@@ -470,6 +483,10 @@ class Handler(BaseHTTPRequestHandler):
             t = user["workspace"]
             if self.path == "/api/logout":
                 return self._logout(user)
+            if self.path == "/api/sessions/revoke":
+                return self._sessions_revoke(user)
+            if self.path == "/api/sessions/revoke-all":
+                return self._sessions_revoke(user, all_sessions=True)
             if self.path == "/api/me/password":
                 return self._change_password(user)
             if self.path == "/api/mfa/setup":
@@ -604,6 +621,9 @@ class Handler(BaseHTTPRequestHandler):
                              "/api/mfa/backup_codes"}
         if self.path in _MFA_RECOVERY_DEL:
             return self._mfa_recovery_invalidate(user)
+        m = re.fullmatch(r"/api/sessions/([0-9a-f]{64})", self.path)
+        if m:
+            return self._sessions_revoke_one(user, m.group(1))
         if self.path != "/api/workspace":
             return self._send(404, {"error": "Not found"})
         if not auth.at_least(user["role"], "admin"):
@@ -757,6 +777,42 @@ class Handler(BaseHTTPRequestHandler):
         self._audit(user, "user_disabled" if disabled else "user_enabled", {"username": username})
         return self._send(200, {"username": username, "disabled": disabled})
 
+    def _sessions_revoke(self, user, all_sessions=False):
+        try:
+            body = json.loads(self._body() or b"{}")
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        token = self._cookie_token()
+        authz = self.headers.get("Authorization", "")
+        if authz.startswith("Bearer "):
+            token = authz[7:].strip()
+        current_digest = hashlib.sha256(token.encode()).hexdigest() if token else None
+        if all_sessions or body.get("all"):
+            count = auth.revoke_sessions(root(), user["workspace"],
+                                        user["username"], keep_digest=None)
+            return self._send(200, {"revoked": count})
+        target = body.get("session_id") or body.get("id") or body.get("digest")
+        if target:
+            if not auth.revoke_session_digest(root(), target):
+                return self._send(404, {"error": "Session not found"})
+            return self._send(200, {"revoked": 1})
+        # Revoke every session except the caller's when no target is given.
+        count = auth.revoke_sessions(root(), user["workspace"],
+                                    user["username"], keep_digest=current_digest)
+        return self._send(200, {"revoked": count})
+
+    def _sessions_revoke_one(self, user, digest):
+        sessions = auth.list_sessions(root(), user["workspace"])
+        target = next((s for s in sessions if s["id"] == digest), None)
+        if not target or target.get("username") != user["username"]:
+            if not auth.at_least(user["role"], "admin"):
+                return self._send(404, {"error": "Session not found"})
+        if not auth.revoke_session_digest(root(), digest):
+            return self._send(404, {"error": "Session not found"})
+        return self._send(200, {"revoked": 1})
+
     def _audit(self, user, action, detail):
         try:
             _engine(user["workspace"]).audit.append(
@@ -885,7 +941,12 @@ class Handler(BaseHTTPRequestHandler):
                                   body.get("code") or body.get("mfa_code") or "")
         if not ok:
             return self._send(400, {"error": "Invalid MFA code"})
-        return self._send(200, {"enabled": True})
+        auth.delete_sessions_for(root(), user["workspace"], username=user["username"])
+        ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
+        token = auth.issue_session(root(), user, ttl_hours * 3600)
+        self._audit(user, "mfa_enabled", {})
+        return self._send(200, {"enabled": True, "session": token}, headers={
+            "Set-Cookie": self._cookie(token, ttl_hours * 3600)})
 
     def _mfa_disable(self, user):
         body = json.loads(self._body() or b"{}")
@@ -894,9 +955,25 @@ class Handler(BaseHTTPRequestHandler):
                               body.get("code") or body.get("mfa_code") or "")
         if not ok:
             return self._send(400, {"error": "Could not disable MFA (check password and code)"})
-        return self._send(200, {"disabled": True})
+        auth.delete_sessions_for(root(), user["workspace"], username=user["username"])
+        ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
+        token = auth.issue_session(root(), user, ttl_hours * 3600)
+        self._audit(user, "mfa_disabled", {})
+        return self._send(200, {"disabled": True, "session": token}, headers={
+            "Set-Cookie": self._cookie(token, ttl_hours * 3600)})
 
     def _mfa_recovery_generate(self, user):
+        ip = self._ip()
+        if not _allow(self.server, "mfa-recovery-gen-ip:" + ip,
+                      int(os.environ.get("EP_RATE_MFA_RECOVERY_IP",
+                          os.environ.get("EP_RATE_MFA_RECOVERY",
+                          os.environ.get("EP_RATE_MFA_RECOVERY_GENERATE", "10")))), 900):
+            return self._send(429, {"error": "Too many MFA recovery requests; wait 15 minutes"})
+        if not _allow(self.server, "mfa-recovery-gen-user:" + user["workspace"] + ":" + user["username"],
+                      int(os.environ.get("EP_RATE_MFA_RECOVERY_USER",
+                          os.environ.get("EP_RATE_MFA_RECOVERY_ACCOUNT",
+                          os.environ.get("EP_RATE_MFA_RECOVERY", "5")))), 900):
+            return self._send(429, {"error": "Too many MFA recovery requests; wait 15 minutes"})
         try:
             body = json.loads(self._body() or b"{}")
         except ValueError:
@@ -909,11 +986,13 @@ class Handler(BaseHTTPRequestHandler):
         rec = users.get(user["username"])
         if not pw or not rec or not auth.check_password(pw, rec.get("pw")):
             return self._send(403, {"error": "Current password is required"})
-        if "code" in body or "mfa_code" in body:
+        secret = auth.get_mfa_secret(root(), user["workspace"], user["username"])
+        if secret:
             code = body.get("code") or body.get("mfa_code") or ""
-            secret = auth.get_mfa_secret(root(), user["workspace"], user["username"])
-            if secret and not auth.verify_totp(secret, code):
-                return self._send(403, {"error": "Invalid MFA code"})
+            if not code or not auth.verify_totp(secret, code):
+                return self._send(403, {"error": "MFA code is required"})
+        elif auth.mfa_enrolled(root(), user["workspace"], user["username"]):
+            return self._send(403, {"error": "MFA is required"})
         action = str(body.get("action") or body.get("op") or "").lower()
         if action in ("invalidate", "clear", "delete", "revoke", "reset"):
             return self._mfa_recovery_invalidate(user, body)
@@ -935,6 +1014,12 @@ class Handler(BaseHTTPRequestHandler):
                                 "backup_codes_remaining": n})
 
     def _mfa_recovery_invalidate(self, user, body=None):
+        ip = self._ip()
+        if not _allow(self.server, "mfa-recovery-inv-ip:" + ip,
+                      int(os.environ.get("EP_RATE_MFA_RECOVERY_IP",
+                          os.environ.get("EP_RATE_MFA_RECOVERY",
+                          os.environ.get("EP_RATE_MFA_RECOVERY_INVALIDATE", "10")))), 900):
+            return self._send(429, {"error": "Too many MFA recovery requests; wait 15 minutes"})
         if body is None:
             try:
                 body = json.loads(self._body() or b"{}")
@@ -1904,6 +1989,18 @@ class Handler(BaseHTTPRequestHandler):
         if sessions == "corrupt":
             ok = False
         stores = auth.stores_state(root())
+        try:
+            import server.backup as _backup_mod
+            age = _backup_mod.latest_backup_age(root())
+            checks["backup_age_seconds"] = None if age is None else round(age, 1)
+            if age is not None:
+                max_age = int(os.environ.get("EP_BACKUP_MAX_AGE_SECONDS",
+                                            os.environ.get("EP_BACKUP_MAX_AGE", "93600")))
+                checks["backup_fresh"] = age <= max_age
+                if not checks["backup_fresh"]:
+                    checks["backup_warning"] = "latest backup is older than threshold"
+        except Exception as e:
+            checks["backup_check_error"] = type(e).__name__
         checks["user_stores"] = stores
         if stores != "ok":
             ok = False

@@ -48,7 +48,11 @@ class ReviewApiTests(unittest.TestCase):
         code, out = self.req("POST", "/api/workspaces", json.dumps({"name": name}).encode(),
                              {"X-Admin-Token": "admin-secret", "Content-Type": "application/json"})
         self.assertEqual(code, 201, out)
-        return {"Authorization": "Bearer " + json.loads(out)["token"]}
+        data = json.loads(out)
+        from server import auth as _auth
+        _secret = _auth.mfa_setup(self.tmp, name, "owner")
+        _auth.mfa_verify_setup(self.tmp, name, "owner", _auth.totp_code(_secret))
+        return {"Authorization": "Bearer " + data["token"]}
 
     def upload(self, path, h, files):
         body, ct = multipart(files)

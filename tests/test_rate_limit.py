@@ -1,5 +1,6 @@
 import json, os, shutil, tempfile, threading, unittest, urllib.error, urllib.request
 from modules.cybersecurity import cli, memory
+from server import auth
 
 KEYS = ("EP_DATA", "EP_ADMIN_TOKEN", "EP_LLM_URL", "EP_RATE_IP", "EP_RATE_TENANT",
         "EP_RATE_LOGIN")
@@ -44,7 +45,10 @@ class RateLimitTests(unittest.TestCase):
         code, out = self.req("POST", "/api/workspaces", json.dumps({"name": "rl-test"}).encode(),
                              {"X-Admin-Token": "admin-secret", "Content-Type": "application/json"})
         self.assertEqual(code, 201, out)
-        return json.loads(out)["token"]
+        data = json.loads(out)
+        secret = auth.mfa_setup(self.tmp, "rl-test", "owner")
+        auth.mfa_verify_setup(self.tmp, "rl-test", "owner", auth.totp_code(secret))
+        return data["token"]
 
     def test_ip_limit(self):
         os.environ["EP_RATE_IP"] = "5"

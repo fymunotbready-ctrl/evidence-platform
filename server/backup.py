@@ -14,11 +14,14 @@ Restoring into a non-empty data directory is refused unless --force is given,
 because a half-merged restore is worse than no restore.
 """
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import shutil
 import sys
 import tarfile
+import tempfile
 import time
 import uuid
 
@@ -79,6 +82,11 @@ def snapshot(data_root=None, dest_dir=None, keep=None, engine_home=None, now=Non
         tar.addfile(info, io.BytesIO(raw))
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
+    # A sidecar checksum lets a restore drill or an off-host copy verify that
+    # the archive was not truncated or altered after it was written.
+    with open(path + ".sha256", "w", encoding="utf-8") as f:
+        f.write(sha256_file(path) + "  " + os.path.basename(path) + "\n")
+    os.chmod(path + ".sha256", 0o600)
     prune(dest_dir, keep)
     return path
 
@@ -103,6 +111,10 @@ def prune(dest_dir=None, keep=7, data_root=None):
             removed.append(path)
         except OSError:
             pass
+        try:
+            os.remove(path + ".sha256")
+        except OSError:
+            pass
     return removed
 
 
@@ -111,10 +123,27 @@ def _inside(path, root):
     return path == root or path.startswith(root + os.sep)
 
 
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def check(archive):
     """Validate an archive without writing anything. Used by restore drills."""
     if not os.path.isfile(archive):
         raise SystemExit("archive not found: " + archive)
+    digest = sha256_file(archive)
+    checksum_path = archive + ".sha256"
+    checksum_ok = True
+    if os.path.isfile(checksum_path):
+        try:
+            recorded = open(checksum_path, encoding="utf-8").read().split()[0]
+            checksum_ok = hmac.compare_digest(recorded, digest)
+        except (OSError, IndexError, ValueError):
+            checksum_ok = False
     with tarfile.open(archive, "r:gz") as tar:
         members = tar.getmembers()
         for m in members:
@@ -131,7 +160,44 @@ def check(archive):
         except (KeyError, ValueError):
             manifest = {}
     return {"ok": True, "files": len(files), "bytes": sum(m.size for m in files),
-            "created": manifest.get("created"), "has_manifest": bool(manifest)}
+            "created": manifest.get("created"), "has_manifest": bool(manifest),
+            "sha256": digest, "checksum_ok": checksum_ok}
+
+
+def drill(archive, data_root=None):
+    """Extract an archive into a temporary directory and validate it.
+
+    This is a non-destructive restore drill: nothing in the live data directory
+    is changed. It returns the same report as ``check`` plus ``drill: True``.
+    """
+    report = check(archive)
+    if not report.get("checksum_ok", True):
+        raise SystemExit("backup checksum mismatch: " + archive)
+    with tarfile.open(archive, "r:gz") as tar:
+        with tempfile.TemporaryDirectory(prefix="ep-restore-drill-") as staging:
+            for member in tar.getmembers():
+                name = member.name
+                if name.startswith("/") or ".." in name.split("/"):
+                    raise SystemExit("unsafe path in archive: " + name)
+                if member.issym() or member.islnk():
+                    raise SystemExit("link in archive: " + name)
+            tar.extractall(staging)
+            extracted = []
+            for base, _, names in os.walk(staging):
+                extracted.extend(names)
+            if not extracted:
+                raise SystemExit("backup drill found no files: " + archive)
+    report["drill"] = True
+    report["drill_ok"] = True
+    return report
+
+
+def latest_backup_age(data_root=None, dest_dir=None):
+    """Seconds since the newest backup, or None when no backup exists."""
+    found = archives(dest_dir, data_root)
+    if not found:
+        return None
+    return max(0.0, time.time() - os.path.getmtime(found[-1]))
 
 
 def restore(archive, data_root=None, force=False):
@@ -216,7 +282,7 @@ def purge_old_runs(data_root=None, days=None, dry_run=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="server.backup")
-    ap.add_argument("command", choices=["backup", "list", "restore", "prune", "check"])
+    ap.add_argument("command", choices=["backup", "list", "restore", "prune", "check", "drill", "verify"])
     ap.add_argument("archive", nargs="?")
     ap.add_argument("--data", default=None)
     ap.add_argument("--dest", default=None)
@@ -236,10 +302,14 @@ def main(argv=None):
             raise SystemExit("restore needs an archive path")
         print(json.dumps(check(a.archive)))
         print("restored into " + restore(a.archive, a.data, a.force))
-    elif a.command == "check":
+    elif a.command in ("check", "verify"):
         if not a.archive:
             raise SystemExit("check needs an archive path")
         print(json.dumps(check(a.archive)))
+    elif a.command == "drill":
+        if not a.archive:
+            raise SystemExit("drill needs an archive path")
+        print(json.dumps(drill(a.archive, a.data)))
     else:
         for tenant, run_id in purge_old_runs(a.data, a.days, a.dry_run):
             print(("would delete " if a.dry_run else "deleted ") + tenant + "/" + run_id)

@@ -1,5 +1,6 @@
 import json, os, shutil, tempfile, threading, unittest, urllib.error, urllib.request, uuid
 from modules.cybersecurity import cli, memory
+from server import auth
 
 
 def multipart(files):
@@ -64,14 +65,22 @@ class AuthTests(unittest.TestCase):
                                  "Content-Type": "application/json"})
         self.assertEqual(code, 201, out)
         data = json.loads(out)
+        secret = auth.mfa_setup(self.tmp, name, "owner")
+        auth.mfa_verify_setup(self.tmp, name, "owner", auth.totp_code(secret))
         return name, data
 
     def bearer(self, token):
         return {"Authorization": "Bearer " + token}
 
-    def login(self, ws, user, password):
-        code, out = self.post_json("/api/login", None,
-                                   {"workspace": ws, "username": user, "password": password})
+    def login(self, ws, user, password, mfa_code=None):
+        body = {"workspace": ws, "username": user, "password": password}
+        if mfa_code is None:
+            secret = auth.get_mfa_secret(self.tmp, ws, user)
+            if secret:
+                mfa_code = auth.totp_code(secret)
+        if mfa_code:
+            body["mfa_code"] = mfa_code
+        code, out = self.post_json("/api/login", None, body)
         self.assertEqual(code, 200, out)
         return json.loads(out)
 
@@ -80,6 +89,8 @@ class AuthTests(unittest.TestCase):
         code, out = self.post_json("/api/users", owner_h,
                                    {"username": name, "name": "Rev " + name[3:], "role": "reviewer"})
         self.assertEqual(code, 201, out)
+        secret = auth.mfa_setup(self.tmp, ws, name)
+        auth.mfa_verify_setup(self.tmp, ws, name, auth.totp_code(secret))
         return name, json.loads(out)["password"]
 
     def make_item(self, h):

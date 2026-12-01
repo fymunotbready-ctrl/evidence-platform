@@ -24,6 +24,30 @@ import time
 
 ROLES = {"admin": 3, "reviewer": 2, "viewer": 1}
 USER_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
+COMMON_PASSWORDS = {
+    "password", "password1", "password123", "123456", "12345678",
+    "qwerty", "letmein", "admin", "welcome", "changeme", "secret"}
+
+
+def password_policy_errors(password):
+    """Return a list of policy violations for a candidate password."""
+    errors = []
+    if not isinstance(password, str):
+        return ["password must be a string"]
+    if len(password) < 10:
+        errors.append("password must be at least 10 characters")
+    if len(password) > 200:
+        errors.append("password must be at most 200 characters")
+    if password.strip().lower() in COMMON_PASSWORDS:
+        errors.append("password is too common")
+    classes = sum((any(c.islower() for c in password),
+                   any(c.isupper() for c in password),
+                   any(c.isdigit() for c in password),
+                   any(not c.isalnum() for c in password)))
+    if classes < 2:
+        errors.append("password must use at least two character classes")
+    return errors
+
 LOCK = threading.RLock()
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 14, 8, 1
 # A fixed hash used to keep a failed login as slow as a successful one, so
@@ -197,10 +221,9 @@ def create_user(data_root, workspace, username, role, name=None, password=None, 
         raise ValueError("role must be admin, reviewer or viewer")
     name = (name or "").strip()[:60] or username
     password = password if password is not None else new_password()
-    if len(password) < 10:
-        raise ValueError("password must be at least 10 characters")
-    if len(password) > 200:
-        raise ValueError("password must be at most 200 characters")
+    errors = password_policy_errors(password)
+    if errors:
+        raise ValueError("; ".join(errors))
     path = users_path(data_root, workspace)
     with LOCK:
         users = _read_json(path, {})
@@ -356,12 +379,66 @@ def revoke_session(data_root, token):
     return True
 
 
+def list_sessions(data_root, workspace=None, username=None):
+    path = os.path.join(data_root, "sessions.json")
+    now = time.time()
+    with LOCK:
+        sessions = _read_json(path, {})
+    out = []
+    for digest, s in sessions.items():
+        if not isinstance(s, dict) or s.get("exp", 0) <= now:
+            continue
+        if workspace is not None and s.get("workspace") != workspace:
+            continue
+        if username is not None and s.get("username") != username:
+            continue
+        out.append({"id": digest, "workspace": s.get("workspace"),
+                    "username": s.get("username"), "name": s.get("name"),
+                    "role": s.get("role"), "created": s.get("created"),
+                    "expires": s.get("exp")})
+    return sorted(out, key=lambda x: x.get("created") or 0)
+
+
+def revoke_session_digest(data_root, digest):
+    if not digest:
+        return False
+    path = os.path.join(data_root, "sessions.json")
+    with LOCK:
+        sessions = _read_json(path, {})
+        if digest not in sessions:
+            return False
+        sessions.pop(digest)
+        _write_private(path, sessions)
+    return True
+
+
+def revoke_sessions(data_root, workspace=None, username=None, keep_digest=None):
+    path = os.path.join(data_root, "sessions.json")
+    with LOCK:
+        sessions = _read_json(path, {})
+        to_remove = []
+        for digest, s in sessions.items():
+            if not isinstance(s, dict):
+                continue
+            if workspace is not None and s.get("workspace") != workspace:
+                continue
+            if username is not None and s.get("username") != username:
+                continue
+            if keep_digest is not None and digest == keep_digest:
+                continue
+            to_remove.append(digest)
+        for digest in to_remove:
+            sessions.pop(digest, None)
+        if to_remove:
+            _write_private(path, sessions)
+    return len(to_remove)
+
+
 def change_password(data_root, workspace, username, current, new):
     """Change your own password. Returns False when `current` is wrong."""
-    if not isinstance(new, str) or len(new) < 10:
-        raise ValueError("new password must be at least 10 characters")
-    if len(new) > 200:
-        raise ValueError("new password must be at most 200 characters")
+    errors = password_policy_errors(new)
+    if errors:
+        raise ValueError("; ".join(errors))
     path = users_path(data_root, workspace)
     with LOCK:
         users = _read_json(path, {})
@@ -383,6 +460,21 @@ def get_mfa_secret(data_root, workspace, username):
     users = _read_json(users_path(data_root, workspace), {})
     u = users.get(username)
     return (u or {}).get("mfa_secret")
+
+
+PRIVILEGED_ROLES = ("admin", "reviewer")
+
+
+def mfa_enrolled(data_root, workspace, username):
+    """Whether the account has a verified, usable MFA secret."""
+    u = get_user(data_root, workspace, username)
+    if not u or not u.get("mfa_enabled"):
+        return False
+    return bool(get_mfa_secret(data_root, workspace, username))
+
+
+def requires_mfa(role):
+    return role in PRIVILEGED_ROLES
 
 
 def mfa_status(data_root, workspace, username):
@@ -640,10 +732,9 @@ def find_user_by_email(data_root, workspace, email):
 
 
 def confirm_password_reset(data_root, token, new_password):
-    if not isinstance(new_password, str) or len(new_password) < 10:
-        raise ValueError("new password must be at least 10 characters")
-    if len(new_password) > 200:
-        raise ValueError("new password must be at most 200 characters")
+    errors = password_policy_errors(new_password)
+    if errors:
+        raise ValueError("; ".join(errors))
     digest = hashlib.sha256((token or "").encode()).hexdigest()
     path = _resets_path(data_root)
     now = time.time()

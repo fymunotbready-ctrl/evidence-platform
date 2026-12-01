@@ -59,10 +59,14 @@ boundary. Anyone with root on the host can read every workspace.
   review, not a test by a third party.
 - No vulnerability scanning, WAF, IDS or runtime anomaly detection.
 - TOTP MFA is implemented (enrollment, verification at sign-in, disable with
-  password + code). SSO (trusted-header and OIDC code exchange) and SCIM v2
-  provisioning are implemented. Password policy is a minimum length only.
+  password + code). MFA is required for privileged roles (`admin`, `reviewer`)
+  before protected actions; MFA recovery codes are stored hashed and are
+  one-time use. SSO (trusted-header and OIDC code exchange) and SCIM v2
+  provisioning are implemented. Password policy enforces length, character-class
+  variety and a small common-password denylist.
 - No at-rest encryption of the data directory beyond whatever the host disk provides.
-- No formal backup encryption; snapshots are mode 0600 on the host disk.
+- Backup snapshots carry a SHA-256 sidecar and support non-destructive restore drills;
+  there is still no formal backup encryption, and snapshots are mode 0600 on the host disk.
 - No multi-region replication, no tested disaster recovery.
 - No secrets manager: configuration arrives through environment variables.
 

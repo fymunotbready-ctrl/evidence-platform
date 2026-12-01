@@ -26,7 +26,9 @@ class MfaRecoveryAuthTests(unittest.TestCase):
         self.ws = "acme"
         os.makedirs(os.path.join(self.data, "tenants", self.ws), exist_ok=True)
         self.user, self.password = auth.create_user(
-            self.data, self.ws, "alice", "admin", password="password123")
+            self.data, self.ws, "alice", "admin", password="LongPass123!")
+        secret = auth.mfa_setup(self.data, self.ws, "alice")
+        auth.mfa_verify_setup(self.data, self.ws, "alice", auth.totp_code(secret))
 
     def tearDown(self):
         memory.ROOT, cli.HOME = self.old_mem, self.old_home
@@ -131,6 +133,10 @@ class MfaRecoveryHttpTests(unittest.TestCase):
         data = json.loads(out)
         ws = name
         password = data["password"]
+        from server import auth as _auth
+        _secret = _auth.mfa_setup(self.tmp, ws, "owner")
+        _auth.mfa_verify_setup(self.tmp, ws, "owner", _auth.totp_code(_secret))
+
         owner_h = {"Authorization": "Bearer " + data["token"]}
 
         # enable MFA
@@ -140,10 +146,14 @@ class MfaRecoveryHttpTests(unittest.TestCase):
         totp = auth.totp_code(secret)
         code, out = self.post_json("/api/mfa/verify", owner_h, {"code": totp})
         self.assertEqual(code, 200, out)
+        new_token = json.loads(out).get("session")
+        if new_token:
+            owner_h = {"Authorization": "Bearer " + new_token}
 
         # generate recovery codes
         code, out = self.post_json("/api/mfa/recovery-codes", owner_h,
-                                   {"password": password, "count": 3})
+                                   {"password": password, "code": auth.totp_code(secret),
+                                    "count": 3})
         self.assertEqual(code, 200, out)
         payload = json.loads(out)
         codes = payload.get("codes") or payload.get("recovery_codes")
@@ -168,8 +178,8 @@ class MfaRecoveryHttpTests(unittest.TestCase):
 
         # regeneration invalidates old codes
         code, out = self.post_json("/api/mfa/recovery-codes", owner_h,
-                                   {"password": password, "action": "regenerate",
-                                    "count": 2})
+                                   {"password": password, "code": auth.totp_code(secret),
+                                    "action": "regenerate", "count": 2})
         self.assertEqual(code, 200, out)
         new_codes = json.loads(out).get("codes") or json.loads(out).get("recovery_codes")
         self.assertEqual(len(new_codes), 2)
@@ -183,10 +193,15 @@ class MfaRecoveryHttpTests(unittest.TestCase):
         self.assertEqual(code, 200, out)
 
         # disable clears codes
+        code, out = self.req("GET", "/api/mfa/recovery-codes", headers=owner_h)
+        self.assertEqual(code, 200, out)
         totp = auth.totp_code(secret)
         code, out = self.post_json("/api/mfa/disable", owner_h,
                                    {"password": password, "code": totp})
         self.assertEqual(code, 200, out)
+        new_token = json.loads(out).get("session")
+        if new_token:
+            owner_h = {"Authorization": "Bearer " + new_token}
         code, out = self.req("GET", "/api/mfa/recovery-codes", headers=owner_h)
         self.assertEqual(code, 200, out)
         self.assertEqual(json.loads(out).get("count"), 0)

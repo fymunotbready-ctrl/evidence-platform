@@ -30,6 +30,8 @@ class AuditLog:
         rec["hash"] = _h(rec)
         with open(self.path, "a") as f:
             f.write(json.dumps(rec) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
         return rec
 
     def verify(self):
