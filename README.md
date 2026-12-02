@@ -158,6 +158,18 @@ if any unsafe auto-answer appears. [bench/REPORT.md](bench/REPORT.md) is the las
 measured run — it is a test of the pipeline, **not** evidence against real customer
 questionnaires, which have never been run through it.
 
+Add `--agent` to measure the five-stage agent on the same questions and print it
+beside the standard pipeline; `--agent-llm mock|local|hosted` selects the drafting
+provider. On the current corpus the agent adds the plan/critique/route trace and
+review reasons but no extra auto-coverage: both pipelines share the same retrieval,
+compose and check code, so routing alone cannot widen it. Real gains have to come
+from better evidence or a real model, which this corpus cannot demonstrate.
+
+The hosted drafting path is exercised without a key by `tests/test_agent_hosted.py`,
+which points `EP_LLM_PROVIDER=hosted` at a loopback OpenAI-compatible stub and
+asserts the request contract, a grounded LLM draft that is auto-approved, the
+`NOT_SUPPORTED` fallback, and that a 401 stays in review instead of auto-passing.
+
 ## Security and legal
 
 - [docs/SECURITY.md](docs/SECURITY.md) — trust boundary, threat table, what is

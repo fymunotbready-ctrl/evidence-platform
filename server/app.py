@@ -2294,22 +2294,12 @@ class Handler(BaseHTTPRequestHandler):
                                              "local_only": info["local_only"], "error": info["error"]}})
 
     def _agent_llm(self, question, passage):
-        prompt = ("You draft answers for security questionnaires.\n"
-                  "Use ONLY the evidence below. Do not add facts, promises or scope.\n"
-                  "If the evidence does not fully answer the question, reply exactly NOT_SUPPORTED.\n"
-                  "Question: %s\nEvidence: %s\n"
-                  "Write one or two concise sentences with no preamble."
-                  % (question, passage))
         try:
-            out = _verify_mod.complete(prompt, max_tokens=int(
+            return _agent_mod.draft(question, passage, max_tokens=int(
                 os.environ.get("EP_AGENT_MAX_TOKENS", "300")))
         except Exception as e:
             print("agent draft unavailable:", type(e).__name__, file=sys.stderr, flush=True)
             return ""
-        out = (out or "").strip()
-        if not out or "NOT_SUPPORTED" in out.upper():
-            return ""
-        return out
 
     def _run(self, t, agent=False):
         files = parse_multipart(self.headers.get("Content-Type", ""), self._body())

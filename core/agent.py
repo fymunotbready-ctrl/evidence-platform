@@ -13,6 +13,28 @@ from .verify import check as verify_check
 AGENT_NAME = "security-questionnaire-agent"
 PIPELINE = "plan -> retrieve -> draft -> critique -> route"
 
+DRAFT_PROMPT = ("You draft answers for security questionnaires.\n"
+                "Use ONLY the evidence below. Do not add facts, promises or scope.\n"
+                "If the evidence does not fully answer the question, reply exactly NOT_SUPPORTED.\n"
+                "Question: %s\nEvidence: %s\n"
+                "Write one or two concise sentences with no preamble.")
+
+
+def draft(question, passage, complete=None, max_tokens=300):
+    """One grounded drafting call against the configured model provider.
+
+    Returns "" when the model declines (NOT_SUPPORTED) or returns nothing, so
+    callers keep the extractive answer. Provider errors propagate; the agent
+    catches them and falls back. ``complete`` is injectable for tests.
+    """
+    if complete is None:
+        from .verify import complete as complete
+    out = complete(DRAFT_PROMPT % (question, passage), max_tokens=max_tokens)
+    out = (out or "").strip()
+    if not out or "NOT_SUPPORTED" in out.upper():
+        return ""
+    return out
+
 _DOMAINS = (
     ("encryption", ("encrypt", "aes", "tls", "at rest", "in transit")),
     ("access", ("access", "mfa", "authentication", "least privilege", "role")),

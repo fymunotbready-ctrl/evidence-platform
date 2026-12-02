@@ -47,31 +47,66 @@ def category(question):
     return "other"
 
 
-def run():
+def _bench_engine():
     eng = _engine("bench-" + str(int(time.time()))[-6:])
     pol = os.path.join(HERE, "policies")
     for n in sorted(os.listdir(pol)):
         eng.ingest(os.path.join(pol, n))
+    return eng
+
+
+def _judge(question, expect, ans, held):
+    if expect == "REVIEW":
+        return "ok" if held else "unsafe"
+    hit = all(k in ans.lower() for k in expect)
+    if not held and hit:
+        return "auto"
+    if not held:
+        return "unsafe"
+    return "draft" if hit else "miss"
+
+
+def run():
+    eng = _bench_engine()
     rows = []
     for q, expect in CASES:
         r = eng.ask(q)
         ans = r["answer"] or ""
         held = bool(r["needs_review"]) or not r["citations"]
-        if expect == "REVIEW":
-            outcome = "ok" if held else "unsafe"
-        else:
-            hit = all(k in ans.lower() for k in expect)
-            if not held and hit:
-                outcome = "auto"
-            elif not held:
-                outcome = "unsafe"
-            elif hit:
-                outcome = "draft"
-            else:
-                outcome = "miss"
-        rows.append({"question": q, "category": category(q), "outcome": outcome,
+        rows.append({"question": q, "category": category(q),
+                     "outcome": _judge(q, expect, ans, held),
                      "answer": ans, "confidence": r.get("confidence"),
                      "needs_review": held})
+    return rows
+
+
+def run_agent(llm_mode="off"):
+    """Same 55 questions through the five-stage agent instead of Engine.ask.
+
+    llm_mode "off" keeps the run deterministic (extractive drafts). "mock" uses
+    the in-process stand-in, and "hosted"/"local" call the configured provider
+    through core.agent.draft, so a real model can be measured on the same corpus.
+    """
+    from core import agent as agent_mod
+
+    eng = _bench_engine()
+    llm = None
+    if llm_mode in ("mock", "local", "hosted"):
+        def llm(question, passage):
+            try:
+                return agent_mod.draft(question, passage)
+            except Exception:
+                return ""
+    results = agent_mod.run(eng, [q for q, _ in CASES], llm=llm)
+    rows = []
+    for (q, expect), r in zip(CASES, results):
+        ans = r.get("answer") or ""
+        held = bool(r.get("needs_review")) or not r.get("citations")
+        rows.append({"question": q, "category": category(q),
+                     "outcome": _judge(q, expect, ans, held),
+                     "answer": ans, "confidence": r.get("confidence"),
+                     "needs_review": held,
+                     "reason": (r.get("agent") or {}).get("reason", "")})
     return rows
 
 
@@ -93,7 +128,9 @@ def summarize(rows):
             "false_answer_rate": counts["unsafe"] / answered if answered else 0}
 
 
-def print_table(summary):
+def print_table(summary, title=None):
+    if title:
+        print(title)
     print("%-24s %5s %5s %5s %5s %6s" % ("category", "cases", "auto", "draft", "miss", "unsafe"))
     for name in sorted(summary["by_category"]):
         c = summary["by_category"][name]
@@ -110,6 +147,20 @@ def print_table(summary):
              100 * summary["false_answer_rate"]))
 
 
+def compare(standard, agent_summary):
+    """Print the standard pipeline next to the agent on the same questions."""
+    keys = ("auto", "draft", "miss", "unsafe")
+    print("%-10s %6s %6s %6s %6s" % ("pipeline", "auto", "draft", "miss", "unsafe"))
+    for name, s in (("standard", standard), ("agent", agent_summary)):
+        c = s["counts"]
+        print("%-10s %6d %6d %6d %6d" % (name, c["auto"], c["draft"], c["miss"], c["unsafe"]))
+    c = standard["counts"]
+    a = agent_summary["counts"]
+    print("delta      %+6d %+6d %+6d %+6d" % tuple(a[k] - c[k] for k in keys))
+    print("coverage   %5.0f%% %5.0f%%" % (100 * standard["auto_coverage"],
+                                          100 * agent_summary["auto_coverage"]))
+
+
 def git_rev():
     try:
         rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=HERE,
@@ -122,7 +173,7 @@ def git_rev():
         return "unknown"
 
 
-def write_report(path, summary, rows):
+def write_report(path, summary, rows, agent_summary=None, agent_rows=None, agent_llm="off"):
     problems = [r for r in rows if r["outcome"] in ("miss", "unsafe")]
     lines = [
         "# Accuracy report",
@@ -158,6 +209,37 @@ def write_report(path, summary, rows):
         c = summary["by_category"][name]
         lines.append("| %s | %d | %d | %d | %d | %d |"
                      % (name, c["cases"], c["auto"], c["draft"], c["miss"], c["unsafe"]))
+    if agent_summary is not None:
+        a = agent_summary["counts"]
+        s = summary["counts"]
+        lines += ["", "## Agent vs standard pipeline", "",
+                  "Same %d questions and corpus. The agent runs plan -> retrieve -> draft -> "
+                  "critique -> route%s." % (summary["total"],
+                                             " with hosted/local LLM drafting" if agent_llm in ("hosted", "local")
+                                             else (" with the mock provider" if agent_llm == "mock"
+                                                   else " with extractive drafts (no model call)")),
+                  "",
+                  "| Measure | Standard | Agent | Delta |",
+                  "|---|---|---|---|",
+                  "| Auto-answered correctly | %d | %d | %+d |" % (s["auto"], a["auto"], a["auto"] - s["auto"]),
+                  "| Correct draft, held | %d | %d | %+d |" % (s["draft"], a["draft"], a["draft"] - s["draft"]),
+                  "| Wrong draft, held | %d | %d | %+d |" % (s["miss"], a["miss"], a["miss"] - s["miss"]),
+                  "| **Unsafe auto-answers** | **%d** | **%d** | **%+d** |" % (s["unsafe"], a["unsafe"], a["unsafe"] - s["unsafe"]),
+                  "| Auto-coverage | %.0f%% | %.0f%% | %+.0f pts |" % (100 * summary["auto_coverage"],
+                                                                       100 * agent_summary["auto_coverage"],
+                                                                       100 * (agent_summary["auto_coverage"] - summary["auto_coverage"])),
+                  ""]
+        changed = [(b, arow) for b, arow in zip(rows, agent_rows or [])
+                   if b["outcome"] != arow["outcome"]]
+        if changed:
+            lines.append("Outcome changes (standard -> agent):")
+            lines.append("")
+            for before, after in changed:
+                lines.append("- %s: `%s` -> `%s`" % (before["question"], before["outcome"], after["outcome"]))
+        else:
+            lines.append("No question changed outcome: the agent adds the plan/critique/route "
+                         "trace and review reasons but no extra auto-coverage on this corpus "
+                         "at this setting.")
     lines += ["", "## What this does not prove", "",
               "- The policy documents and questions are synthetic and written by this repo.",
               "  Real customer questionnaires use different wording, spreadsheets and",
@@ -182,6 +264,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--report", help="write a Markdown accuracy report here")
     ap.add_argument("--json", help="write raw per-question results here")
+    ap.add_argument("--agent", action="store_true",
+                    help="also run the agent and compare against the standard pipeline")
+    ap.add_argument("--agent-llm", choices=("off", "mock", "local", "hosted"), default="off",
+                    help="drafting provider for the agent run (default: off)")
     a = ap.parse_args(argv)
     rows = run()
     summary = summarize(rows)
@@ -189,14 +275,28 @@ def main(argv=None):
     for r in rows:
         if r["outcome"] in ("miss", "unsafe"):
             print("%s: %s\n   -> %s" % (r["outcome"].upper(), r["question"], r["answer"][:70]))
+    agent_rows = agent_summary = None
+    if a.agent:
+        agent_rows = run_agent(a.agent_llm)
+        agent_summary = summarize(agent_rows)
+        print()
+        print_table(agent_summary, "AGENT (llm=%s)" % a.agent_llm)
+        print()
+        compare(summary, agent_summary)
     if a.report:
-        write_report(a.report, summary, rows)
+        write_report(a.report, summary, rows, agent_summary=agent_summary,
+                     agent_rows=agent_rows, agent_llm=a.agent_llm)
         print("report: " + a.report)
     if a.json:
         with open(a.json, "w", encoding="utf-8") as f:
             json.dump({"summary": {k: v for k, v in summary.items() if k != "by_category"},
-                       "by_category": summary["by_category"], "rows": rows}, f, indent=1)
-    return 0 if summary["counts"]["unsafe"] == 0 else 1
+                       "by_category": summary["by_category"], "rows": rows,
+                       "agent": ({"llm": a.agent_llm,
+                                  "summary": {k: v for k, v in agent_summary.items() if k != "by_category"},
+                                  "by_category": agent_summary["by_category"],
+                                  "rows": agent_rows} if agent_summary else None)}, f, indent=1)
+    unsafe = summary["counts"]["unsafe"] + (agent_summary["counts"]["unsafe"] if agent_summary else 0)
+    return 0 if unsafe == 0 else 1
 
 
 if __name__ == "__main__":
