@@ -974,10 +974,15 @@ class Handler(BaseHTTPRequestHandler):
         if not self._billing_exempt(user["workspace"]):
             used = len(auth.list_users(root(), user["workspace"]))
             plan = billing.active_plan(root(), user["workspace"])
-            if used >= billing.limits(plan)["seats"]:
+            cap = billing.allowance(root(), user["workspace"])["seats"]
+            if billing.trial_expired(root(), user["workspace"]):
+                return self._send(402, {"error":
+                                        "Your free trial has ended. Upgrade in Billing to add users.",
+                                        "plan": plan, "kind": "seats"})
+            if used >= cap:
                 return self._send(402, {"error":
                                         "Your %s plan includes %d seats. Upgrade in Billing to add more."
-                                        % (plan.title(), billing.limits(plan)["seats"]),
+                                        % (plan.title(), cap),
                                         "plan": plan, "kind": "seats"})
         body = json.loads(self._body() or b"{}")
         created, password = auth.create_user(root(), user["workspace"],
@@ -2337,6 +2342,10 @@ class Handler(BaseHTTPRequestHandler):
         seats = len(auth.list_users(root(), t))
         data = billing.summary(root(), t, seats_used=seats)
         data["demo"] = self._billing_exempt(t)
+        if data["demo"]:
+            # The public demo is exempt from quotas, so its Trial never locks.
+            data["trial_expired"] = data["locked"] = False
+            data["limits"] = billing.limits(data["plan"])
         data["plans"] = [{"id": p, "limits": billing.limits(p)} for p in billing.PLANS]
         return self._send(200, data)
 

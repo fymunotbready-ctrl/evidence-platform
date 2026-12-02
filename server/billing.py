@@ -15,6 +15,7 @@ Environment:
   EP_STRIPE_PRICE_TEAM      Stripe price id for the Team plan
   EP_STRIPE_PRICE_BUSINESS  Stripe price id for the Business plan
   EP_PUBLIC_URL             public origin used for Stripe's return URLs
+  EP_TRIAL_DAYS             days a new workspace gets the free Trial (default 14)
   EP_STRIPE_API             override API base (tests only)
 """
 import hashlib
@@ -40,6 +41,10 @@ LIMITS = {
 }
 PURCHASABLE = (TEAM, BUSINESS)
 
+# A new workspace's free Trial runs for this many days unless the deployment
+# overrides it with EP_TRIAL_DAYS.
+TRIAL_DAYS_DEFAULT = 14
+
 _LOCK = threading.RLock()
 
 
@@ -57,7 +62,18 @@ class QuotaExceeded(RuntimeError):
 def _defaults():
     return {"plan": TRIAL, "status": "active", "stripe_customer": None,
             "subscription": None, "current_period_end": None,
-            "usage": {}, "updated_at": None}
+            "trial_ends_at": None, "usage": {}, "updated_at": None}
+
+
+def trial_days():
+    """Length of the free Trial in days; ``EP_TRIAL_DAYS`` overrides it."""
+    raw = os.environ.get("EP_TRIAL_DAYS")
+    if raw is None or not raw.strip():
+        return TRIAL_DAYS_DEFAULT
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return TRIAL_DAYS_DEFAULT
 
 
 def month_key(when=None):
@@ -82,6 +98,12 @@ def load(root, workspace):
     if state["plan"] not in LIMITS:
         state["plan"] = TRIAL
     state["usage"] = state["usage"] if isinstance(state["usage"], dict) else {}
+    if state["plan"] == TRIAL and state["trial_ends_at"] is None and stored:
+        # Trial records written before expiry existed derive an end date from
+        # when they were last touched, so they cannot stay free forever.
+        touched = state.get("updated_at")
+        if touched:
+            state["trial_ends_at"] = int(touched) + trial_days() * 86400
     return state
 
 
@@ -89,7 +111,9 @@ def ensure(root, workspace):
     """Create the trial record for a brand-new workspace."""
     if not os.path.exists(path(root, workspace)):
         state = _defaults()
-        state["updated_at"] = int(time.time())
+        now = int(time.time())
+        state["updated_at"] = now
+        state["trial_ends_at"] = now + trial_days() * 86400
         _write(root, workspace, state)
     return load(root, workspace)
 
@@ -143,10 +167,43 @@ def active_plan(root, workspace):
     return state["plan"] if state["plan"] in LIMITS else TRIAL
 
 
-def check(root, workspace, kind, amount=1):
+def trial_end(root, workspace):
+    """Unix time the free Trial ends, or None when no end date is recorded."""
+    value = load(root, workspace).get("trial_ends_at")
+    return int(value) if value is not None else None
+
+
+def trial_expired(root, workspace, now=None):
+    """True once a Trial workspace's free period has run out.
+
+    Only the Trial is time-limited: a paid plan keeps its full allowance no
+    matter what the stored trial end date says.
+    """
+    if active_plan(root, workspace) != TRIAL:
+        return False
+    end = trial_end(root, workspace)
+    if end is None:
+        return False
+    return (time.time() if now is None else now) >= end
+
+
+def allowance(root, workspace, now=None):
+    """The plan's allowances, zeroed once the Trial has expired."""
+    plan = active_plan(root, workspace)
+    if trial_expired(root, workspace, now=now):
+        return {key: 0 for key in limits(plan)}
+    return limits(plan)
+
+
+def check(root, workspace, kind, amount=1, now=None):
     """Raise QuotaExceeded when this request would cross the plan's allowance."""
     if kind not in ("questions", "agent_runs"):
         raise ValueError("unknown usage kind: %s" % kind)
+    if trial_expired(root, workspace, now=now):
+        end = trial_end(root, workspace)
+        raise QuotaExceeded(
+            "Your free trial ended on %s. Upgrade in Billing to keep using this workspace."
+            % time.strftime("%Y-%m-%d", time.gmtime(end)), plan=TRIAL, kind=kind)
     plan = active_plan(root, workspace)
     limits_ = limits(plan)
     used = usage(root, workspace)
@@ -196,12 +253,16 @@ def set_plan(root, workspace, plan, customer=None, subscription=None,
 def summary(root, workspace, seats_used=None):
     state = load(root, workspace)
     plan = active_plan(root, workspace)
-    limits_ = limits(plan)
+    expired = trial_expired(root, workspace)
+    limits_ = allowance(root, workspace)
     used = usage(root, workspace)
     return {
         "plan": plan,
         "billed_plan": state["plan"],
         "status": state["status"],
+        "trial_ends_at": state["trial_ends_at"],
+        "trial_expired": expired,
+        "locked": expired,
         "limits": limits_,
         "usage": {"questions": used["questions"], "agent_runs": used["agent_runs"],
                   "seats": seats_used if seats_used is not None else 0},

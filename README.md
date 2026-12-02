@@ -71,6 +71,12 @@ drafted (HTTP `402` with the plan, the limit and an upgrade hint), and adding a 
 is checked against the seat count. Usage is recorded per calendar month (UTC) next to
 the workspace's other state, so it survives a restart on durable storage.
 
+The Trial is time-limited: a new workspace gets its free allowance for 14 days,
+then new questions, agent runs and users are blocked with `402` and the console
+says when the Trial ended. Existing data stays readable and exportable, and a paid
+subscription is never affected by the Trial date. Set `EP_TRIAL_DAYS` to change the
+length (`0` ends the Trial immediately).
+
 Paid plans are Stripe subscriptions created server-side; the browser only receives the
 hosted Checkout URL, and card details never touch this app. Plan changes arrive on the
 signed webhook, never from a client request.

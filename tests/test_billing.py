@@ -82,6 +82,78 @@ class BillingUnitTests(unittest.TestCase):
         billing.record(self.root, self.ws, "questions", 2)
         self.assertEqual(billing.usage(self.root, self.ws)["questions"], 2)
 
+    def test_trial_length_comes_from_the_environment(self):
+        def fresh():
+            root = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, root, True)
+            billing.ensure(root, "newco")
+            return billing.load(root, "newco")["trial_ends_at"]
+
+        before = int(time.time())
+        os.environ["EP_TRIAL_DAYS"] = "3"
+        try:
+            end = fresh()
+        finally:
+            os.environ.pop("EP_TRIAL_DAYS", None)
+        self.assertAlmostEqual(end - before, 3 * 86400, delta=5)
+
+        os.environ["EP_TRIAL_DAYS"] = "0"
+        try:
+            root = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, root, True)
+            billing.ensure(root, "instant")
+            self.assertTrue(billing.trial_expired(root, "instant"))
+        finally:
+            os.environ.pop("EP_TRIAL_DAYS", None)
+
+    def test_trial_expiry_boundary_locks_questions_and_agent_runs(self):
+        end = billing.trial_end(self.root, self.ws)
+        self.assertIsNotNone(end)
+        # One second before the deadline the free allowance still applies.
+        billing.check(self.root, self.ws, "questions", 1, now=end - 1)
+        self.assertEqual(billing.allowance(self.root, self.ws, now=end - 1)["questions"], 25)
+        self.assertFalse(billing.trial_expired(self.root, self.ws, now=end - 1))
+        # At the deadline it is gone.
+        self.assertTrue(billing.trial_expired(self.root, self.ws, now=end))
+        self.assertEqual(billing.allowance(self.root, self.ws, now=end),
+                         {"questions": 0, "seats": 0, "agent_runs": 0})
+        for kind in ("questions", "agent_runs"):
+            with self.assertRaises(billing.QuotaExceeded) as ctx:
+                billing.check(self.root, self.ws, kind, 1, now=end)
+            self.assertEqual(ctx.exception.status, 402)
+            self.assertIn("free trial ended", str(ctx.exception))
+
+    def test_summary_reports_an_expired_trial(self):
+        state = billing.load(self.root, self.ws)
+        state["trial_ends_at"] = int(time.time()) - 60
+        billing._write(self.root, self.ws, state)
+        data = billing.summary(self.root, self.ws, seats_used=1)
+        self.assertTrue(data["trial_expired"])
+        self.assertTrue(data["locked"])
+        self.assertEqual(data["limits"]["questions"], 0)
+        self.assertEqual(data["remaining"]["questions"], 0)
+        self.assertEqual(data["trial_ends_at"], int(time.time()) - 60)
+
+    def test_paid_subscription_ignores_the_trial_end_date(self):
+        state = billing.load(self.root, self.ws)
+        state.update(plan="team", status="active", customer="cus_1", subscription="sub_1",
+                     trial_ends_at=int(time.time()) - 30 * 86400)
+        billing._write(self.root, self.ws, state)
+        self.assertFalse(billing.trial_expired(self.root, self.ws))
+        self.assertEqual(billing.allowance(self.root, self.ws)["questions"], 500)
+        billing.check(self.root, self.ws, "questions", 100)
+        data = billing.summary(self.root, self.ws)
+        self.assertFalse(data["trial_expired"])
+        self.assertFalse(data["locked"])
+        self.assertEqual(data["limits"], {"questions": 500, "seats": 10, "agent_runs": 200})
+
+    def test_records_written_before_trial_expiry_still_expire(self):
+        state = billing.load(self.root, self.ws)
+        state["trial_ends_at"] = None
+        state["updated_at"] = int(time.time()) - 20 * 86400
+        billing._write(self.root, self.ws, state)
+        self.assertTrue(billing.trial_expired(self.root, self.ws))
+
     def test_checkout_sends_a_server_side_subscription_session(self):
         os.environ["EP_STRIPE_SECRET_KEY"] = "sk_test_123"
         os.environ["EP_STRIPE_PRICE_TEAM"] = "price_team_123"
@@ -353,6 +425,29 @@ class BillingApiTests(unittest.TestCase):
         self.assertEqual(data["plan"], "team")
         self.assertEqual(data["limits"]["questions"], 500)
         self.assertTrue(data["portal_available"])
+
+    def test_expired_trial_blocks_uploads_and_new_users(self):
+        h, name = self.workspace()
+        state = billing.load(self.tmp, name)
+        state["trial_ends_at"] = int(time.time()) - 1
+        billing._write(self.tmp, name, state)
+        self.upload("/api/policies", h, [("security.md", b"All customer data is encrypted at rest.\n")])
+
+        code, body = self.upload("/api/questionnaires", h,
+                                 [("q.csv", b"Question\nDo you encrypt data at rest?\n")])
+        self.assertEqual(code, 402, body)
+        payload = json.loads(body)
+        self.assertIn("free trial ended", payload["error"])
+        self.assertEqual(payload["kind"], "questions")
+
+        code, body = self.post_json("/api/users", h, {"username": "late", "role": "viewer"})
+        self.assertEqual(code, 402, body)
+        self.assertEqual(json.loads(body)["kind"], "seats")
+
+        code, out = self.req("GET", "/api/billing", headers=h)
+        data = json.loads(out)
+        self.assertTrue(data["trial_expired"])
+        self.assertTrue(data["locked"])
 
     def test_webhook_rejects_an_unsigned_event(self):
         event = {"type": "checkout.session.completed",

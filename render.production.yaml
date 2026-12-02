@@ -27,6 +27,9 @@ services:
         sync: false
       - key: EP_STRIPE_PRICE_BUSINESS
         sync: false
+      # Optional: length of the free Trial in days (default 14).
+      - key: EP_TRIAL_DAYS
+        sync: false
       # Optional: raise Trial allowances, e.g. EP_LIMIT_TRIAL_QUESTIONS=50.
       - key: EP_LIMIT_TRIAL_QUESTIONS
         sync: false

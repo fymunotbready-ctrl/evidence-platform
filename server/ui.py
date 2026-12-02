@@ -494,6 +494,15 @@ JS = r"""(function () {
       el("billing-panel").hidden = false;
       el("bill-plan").textContent = b.plan + (b.status && b.status !== "active" ? " - " + b.status : "");
       el("bill-line").textContent = "Usage for " + b.month + ". Your plan is enforced per workspace.";
+      if (b.trial_expired) {
+        el("bill-plan").textContent = b.plan + " - trial ended";
+        el("bill-line").textContent = "Your free trial ended " +
+          (b.trial_ends_at ? new Date(b.trial_ends_at * 1000).toISOString().slice(0, 10) : "") +
+          ". New questions and users are blocked until you upgrade; your data stays available.";
+      } else if (b.plan === "trial" && b.trial_ends_at && !b.demo) {
+        el("bill-line").textContent = "Usage for " + b.month + ". Your trial ends " +
+          new Date(b.trial_ends_at * 1000).toISOString().slice(0, 10) + ".";
+      }
       var rows = [["Questions", b.usage.questions, b.limits.questions],
                   ["Agent runs", b.usage.agent_runs, b.limits.agent_runs],
                   ["Seats", b.usage.seats, b.limits.seats]];
