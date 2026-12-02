@@ -206,6 +206,38 @@ class BillingUnitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             billing.create_checkout(self.root, self.ws, "free", "https://a.test/ok", "https://a.test/no")
 
+    def test_checkout_refuses_duplicate_active_subscription(self):
+        os.environ["EP_STRIPE_SECRET_KEY"] = "sk_test_123"
+        os.environ["EP_STRIPE_PRICE_TEAM"] = "price_team_123"
+        billing.set_plan(self.root, self.ws, "team", customer="cus_1",
+                         subscription="sub_1", status="active")
+        try:
+            with self.assertRaises(RuntimeError) as ctx:
+                billing.create_checkout(self.root, self.ws, "team",
+                                        "https://a.test/ok", "https://a.test/no")
+            self.assertIn("already has a subscription", str(ctx.exception))
+        finally:
+            os.environ.pop("EP_STRIPE_SECRET_KEY", None)
+            os.environ.pop("EP_STRIPE_PRICE_TEAM", None)
+
+    def test_checkout_allows_resubscribe_after_cancellation(self):
+        os.environ["EP_STRIPE_SECRET_KEY"] = "sk_test_123"
+        os.environ["EP_STRIPE_PRICE_TEAM"] = "price_team_123"
+        billing.set_plan(self.root, self.ws, "team", customer="cus_1",
+                         subscription="sub_1", status="canceled")
+
+        def fake_post(url, data, headers):
+            return 200, json.dumps({"id": "cs_2", "url": "https://checkout.stripe.test/cs_2"}).encode()
+
+        try:
+            url = billing.create_checkout(self.root, self.ws, "team",
+                                          "https://a.test/ok", "https://a.test/no",
+                                          http_post=fake_post)
+        finally:
+            os.environ.pop("EP_STRIPE_SECRET_KEY", None)
+            os.environ.pop("EP_STRIPE_PRICE_TEAM", None)
+        self.assertEqual(url, "https://checkout.stripe.test/cs_2")
+
     def test_webhook_signature_rejects_tampering_and_stale_requests(self):
         payload = b'{"id":"evt_1"}'
         good = sign(payload, "whsec_test")
