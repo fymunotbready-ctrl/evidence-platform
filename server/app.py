@@ -972,13 +972,14 @@ class Handler(BaseHTTPRequestHandler):
         if not auth.at_least(user["role"], "admin"):
             return self._send(403, {"error": "Admins only"})
         if not self._billing_exempt(user["workspace"]):
-            used = len(auth.list_users(root(), user["workspace"]))
-            plan = billing.active_plan(root(), user["workspace"])
-            cap = billing.allowance(root(), user["workspace"])["seats"]
             if billing.trial_expired(root(), user["workspace"]):
+                plan = billing.active_plan(root(), user["workspace"])
                 return self._send(402, {"error":
                                         "Your free trial has ended. Upgrade in Billing to add users.",
                                         "plan": plan, "kind": "seats"})
+            used = len(auth.list_users(root(), user["workspace"]))
+            plan = billing.active_plan(root(), user["workspace"])
+            cap = billing.allowance(root(), user["workspace"])["seats"]
             if used >= cap:
                 return self._send(402, {"error":
                                         "Your %s plan includes %d seats. Upgrade in Billing to add more."

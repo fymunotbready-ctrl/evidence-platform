@@ -67,8 +67,8 @@ def _defaults():
 
 def trial_days():
     """Length of the free Trial in days; ``EP_TRIAL_DAYS`` overrides it."""
-    raw = os.environ.get("EP_TRIAL_DAYS")
-    if raw is None or not raw.strip():
+    raw = (os.environ.get("EP_TRIAL_DAYS") or "").strip()
+    if not raw:
         return TRIAL_DAYS_DEFAULT
     try:
         return max(0, int(raw))
@@ -184,7 +184,8 @@ def trial_expired(root, workspace, now=None):
     end = trial_end(root, workspace)
     if end is None:
         return False
-    return (time.time() if now is None else now) >= end
+    when = time.time() if now is None else now
+    return when >= end
 
 
 def allowance(root, workspace, now=None):
@@ -334,6 +335,12 @@ def create_checkout(root, workspace, plan, success_url, cancel_url, http_post=No
         raise ValueError("choose the team or business plan")
     if not _secret():
         raise RuntimeError("Billing is not configured yet")
+    state = load(root, workspace)
+    if (state.get("subscription") and state.get("status") in
+            ("active", "trialing", "past_due") and state.get("stripe_customer")):
+        raise RuntimeError(
+            "This workspace already has a subscription; use the billing portal "
+            "to change or cancel it")
     params = {
         "mode": "subscription",
         "success_url": success_url,
@@ -349,12 +356,6 @@ def create_checkout(root, workspace, plan, success_url, cancel_url, http_post=No
     }
     # Subscription mode always creates a customer, and Stripe rejects
     # ``customer_creation`` outside payment mode.
-    state = load(root, workspace)
-    if (state.get("subscription") and state.get("status") in
-            ("active", "trialing", "past_due") and state.get("stripe_customer")):
-        raise RuntimeError(
-            "This workspace already has a subscription; use the billing portal "
-            "to change or cancel it")
     if state.get("stripe_customer"):
         params["customer"] = state["stripe_customer"]
     data = _post("/v1/checkout/sessions", params, http_post=http_post)
@@ -364,11 +365,11 @@ def create_checkout(root, workspace, plan, success_url, cancel_url, http_post=No
 
 
 def create_portal(root, workspace, return_url, http_post=None):
+    if not _secret():
+        raise RuntimeError("Billing is not configured yet")
     state = load(root, workspace)
     if not state.get("stripe_customer"):
         raise RuntimeError("No billing account yet; start a subscription first")
-    if not _secret():
-        raise RuntimeError("Billing is not configured yet")
     data = _post("/v1/billing_portal/sessions",
                  {"customer": state["stripe_customer"], "return_url": return_url},
                  http_post=http_post)
