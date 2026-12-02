@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 from core import agent as _agent_mod
 from core.ingest import SUPPORTED
-from server import auth, backup, ui
+from server import auth, backup, billing, ui
 from modules.cybersecurity import memory
 from modules.cybersecurity import cli as _cli
 from modules.cybersecurity.cli import _engine, _answer_all
@@ -173,6 +173,7 @@ def _demo_seed(force=False):
 
         _demo_reset_locked()
         os.makedirs(tenant_dir(DEMO_TENANT), exist_ok=True)
+        billing.ensure(root(), DEMO_TENANT)
         # Claim the workspace before creating files. If seeding fails halfway,
         # the next request can safely reset its own partial data.
         with open(marker, "w") as f:
@@ -548,6 +549,8 @@ class Handler(BaseHTTPRequestHandler):
         if not user:
             return self._send(401, {"error": "Sign in first"})
         t = user["workspace"]
+        if self.path == "/api/billing":
+            return self._billing_get(t, user)
         if self.path == "/api/workspace":
             return self._workspace(t, user)
         if self.path == "/api/policies/changes":
@@ -657,6 +660,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _do_POST(self):
         try:
+            if self.path == "/api/stripe/webhook":
+                return self._stripe_webhook()
             if self.path == "/api/login":
                 return self._login()
             if self.path == "/api/workspaces":
@@ -675,6 +680,14 @@ class Handler(BaseHTTPRequestHandler):
             if self._csrf_blocked():
                 return
             t = user["workspace"]
+            if self.path == "/api/billing/checkout":
+                if not self._need("admin"):
+                    return
+                return self._billing_checkout(t, user)
+            if self.path == "/api/billing/portal":
+                if not self._need("admin"):
+                    return
+                return self._billing_portal(t, user)
             if self.path == "/api/logout":
                 return self._logout(user)
             if self.path == "/api/sessions/revoke":
@@ -770,6 +783,9 @@ class Handler(BaseHTTPRequestHandler):
             if up:
                 return self._user_action(user, up.group(1), up.group(2))
             return self._send(404, {"error": "Not found"})
+        except billing.QuotaExceeded as e:
+            return self._send(402, {"error": str(e), "plan": e.plan, "kind": e.kind,
+                                    "upgrade": "/api/billing/checkout"})
         except PermissionError as e:
             return self._send(403, {"error": str(e)})
         except (ValueError, RuntimeError) as e:
@@ -955,6 +971,14 @@ class Handler(BaseHTTPRequestHandler):
     def _add_user(self, user):
         if not auth.at_least(user["role"], "admin"):
             return self._send(403, {"error": "Admins only"})
+        if not self._billing_exempt(user["workspace"]):
+            used = len(auth.list_users(root(), user["workspace"]))
+            plan = billing.active_plan(root(), user["workspace"])
+            if used >= billing.limits(plan)["seats"]:
+                return self._send(402, {"error":
+                                        "Your %s plan includes %d seats. Upgrade in Billing to add more."
+                                        % (plan.title(), billing.limits(plan)["seats"]),
+                                        "plan": plan, "kind": "seats"})
         body = json.loads(self._body() or b"{}")
         created, password = auth.create_user(root(), user["workspace"],
                                              body.get("username", ""),
@@ -1061,6 +1085,7 @@ class Handler(BaseHTTPRequestHandler):
                 password = auth.reset_password(root(), name, owner)
                 created = auth.get_user(root(), name, owner)
             os.makedirs(tenant_dir(name, "policies"), exist_ok=True)
+        billing.ensure(root(), name)
         user = {"workspace": name, "user_id": created["id"], "username": owner,
                 "name": owner_name, "role": "admin"}
         ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
@@ -1110,6 +1135,7 @@ class Handler(BaseHTTPRequestHandler):
                             "Production runs in AWS eu-west-1 in a single-tenant account.\n"
                             "Database backups run daily and are retained for 30 days.\n"
                             "We do not operate a public bug bounty program.\n")
+        billing.ensure(root(), name)
         user = {"workspace": name, "user_id": created["id"], "username": username,
                 "name": owner_name, "role": "admin"}
         ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
@@ -2293,6 +2319,60 @@ class Handler(BaseHTTPRequestHandler):
                                 "ai_check": {"provider": info["effective"], "mode": info["mode"],
                                              "local_only": info["local_only"], "error": info["error"]}})
 
+    # --- billing ----------------------------------------------------------
+    def _origin(self):
+        public = os.environ.get("EP_PUBLIC_URL")
+        if public:
+            return public.rstrip("/")
+        proto = (self.headers.get("X-Forwarded-Proto") or "http").lower()
+        if proto not in ("http", "https"):
+            proto = "http"
+        return proto + "://" + (self.headers.get("Host") or "localhost")
+
+    def _billing_exempt(self, tenant):
+        """The public demo is a visitor sandbox, not a billed workspace."""
+        return tenant == DEMO_TENANT and demo_enabled()
+
+    def _billing_get(self, t, user):
+        seats = len(auth.list_users(root(), t))
+        data = billing.summary(root(), t, seats_used=seats)
+        data["demo"] = self._billing_exempt(t)
+        data["plans"] = [{"id": p, "limits": billing.limits(p)} for p in billing.PLANS]
+        return self._send(200, data)
+
+    def _billing_checkout(self, t, user):
+        body = json.loads(self._body() or b"{}")
+        plan = str((body or {}).get("plan") or "").strip().lower()
+        origin = self._origin()
+        url = billing.create_checkout(root(), t, plan,
+                                      origin + "/app?billing=success",
+                                      origin + "/app?billing=cancelled")
+        self._audit(user, "billing_checkout_started", {"plan": plan})
+        return self._send(200, {"url": url, "plan": plan})
+
+    def _billing_portal(self, t, user):
+        url = billing.create_portal(root(), t, self._origin() + "/app?billing=portal")
+        self._audit(user, "billing_portal_opened", {})
+        return self._send(200, {"url": url})
+
+    def _stripe_webhook(self):
+        payload = self._body()
+        secret = os.environ.get("EP_STRIPE_WEBHOOK_SECRET", "")
+        if not billing.verify_webhook(payload, self.headers.get("Stripe-Signature", ""), secret):
+            return self._send(400, {"error": "Invalid signature"})
+        try:
+            event = json.loads(payload or b"{}")
+        except ValueError:
+            return self._send(400, {"error": "Body must be JSON"})
+        change = billing.apply_event(root(), event)
+        if change:
+            entry = {"user_id": "stripe", "username": "stripe", "name": "Stripe",
+                     "workspace": change["workspace"]}
+            self._audit(entry, "billing_updated", {"plan": change["plan"],
+                                                    "status": change["status"],
+                                                    "event": event.get("type")})
+        return self._send(200, {"received": True})
+
     def _agent_llm(self, question, passage):
         try:
             return _agent_mod.draft(question, passage, max_tokens=int(
@@ -2336,6 +2416,10 @@ class Handler(BaseHTTPRequestHandler):
                     qs = read_questions(qpath)
                     if not qs:
                         raise ValueError("No questions found in the file")
+                    if not self._billing_exempt(t):
+                        billing.check(root(), t, "questions", len(qs))
+                        if agent:
+                            billing.check(root(), t, "agent_runs", 1)
                     eng = _engine(t)
                     pol = tenant_dir(t, "policies")
                     for p in policies:
@@ -2366,6 +2450,10 @@ class Handler(BaseHTTPRequestHandler):
                 write_answers(os.path.join(rd, "answers.xlsx"), results)
             with open(os.path.join(rd, "results.json"), "w") as f:
                 json.dump(results, f, default=str)
+            if not self._billing_exempt(t):
+                billing.record(root(), t, "questions", len(results))
+                if agent:
+                    billing.record(root(), t, "agent_runs", 1)
         except Exception:
             shutil.rmtree(rd, ignore_errors=True)  # a failed run leaves no partial data behind
             raise

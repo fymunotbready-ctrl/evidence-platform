@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: evidence-platform
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: ep-data
+      mountPath: /data
+      sizeGB: 10
+    envVars:
+      - key: EP_ADMIN_TOKEN
+        generateValue: true
+      - key: PORT
+        value: "10000"
+      - key: EP_TRUST_PROXY
+        value: "1"
+      # Public origin, e.g. https://app.yourdomain.com (Stripe return URLs).
+      - key: EP_PUBLIC_URL
+        sync: false
+      # Stripe: set these in the Render dashboard, never in this file.
+      - key: EP_STRIPE_SECRET_KEY
+        sync: false
+      - key: EP_STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: EP_STRIPE_PRICE_TEAM
+        sync: false
+      - key: EP_STRIPE_PRICE_BUSINESS
+        sync: false
+      # Optional: raise Trial allowances, e.g. EP_LIMIT_TRIAL_QUESTIONS=50.
+      - key: EP_LIMIT_TRIAL_QUESTIONS
+        sync: false

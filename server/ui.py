@@ -234,6 +234,22 @@ th { color:var(--muted); font-weight:600; font-size:12px; text-transform:upperca
     </div>
   </section>
 
+  <section id="billing-panel" hidden>
+    <h2>Plan and usage <span class="badge" id="bill-plan"></span></h2>
+    <p class="meta" id="bill-line"></p>
+    <table>
+      <thead><tr><th>This month</th><th>Used</th><th>Included</th></tr></thead>
+      <tbody id="bill-usage"></tbody>
+    </table>
+    <div class="buttons" style="margin-top:12px">
+      <button class="ghost small" id="bill-team" hidden>Upgrade to Team</button>
+      <button class="ghost small" id="bill-business" hidden>Upgrade to Business</button>
+      <button class="small" id="bill-portal" hidden>Manage subscription</button>
+    </div>
+    <p class="hint" id="bill-hint">Questions and agent runs reset monthly (UTC). Payment is
+      handled by Stripe; this app never stores card details.</p>
+  </section>
+
   <section id="settings-panel" hidden>
     <h2>Workspace settings (admin)</h2>
     <div class="row">
@@ -440,7 +456,7 @@ JS = r"""(function () {
     el("pass").value = "";
     ["team-panel", "account-panel", "pol-panel", "run-panel", "runs-panel", "review-panel",
      "settings-panel", "connectors-panel", "policy-changes-panel", "sme-panel", "trust-panel",
-     "run-tools-panel"].forEach(function (id) {
+     "run-tools-panel", "billing-panel"].forEach(function (id) {
       el(id).hidden = true;
     });
   }
@@ -470,6 +486,45 @@ JS = r"""(function () {
     el("run-start-row").hidden = !canReview();
     el("pass").value = "";
     mfaStatus();
+    loadBilling();
+  }
+
+  function loadBilling() {
+    api("/api/billing").then(function (b) {
+      el("billing-panel").hidden = false;
+      el("bill-plan").textContent = b.plan + (b.status && b.status !== "active" ? " - " + b.status : "");
+      el("bill-line").textContent = "Usage for " + b.month + ". Your plan is enforced per workspace.";
+      var rows = [["Questions", b.usage.questions, b.limits.questions],
+                  ["Agent runs", b.usage.agent_runs, b.limits.agent_runs],
+                  ["Seats", b.usage.seats, b.limits.seats]];
+      var body = "";
+      rows.forEach(function (r) {
+        var over = r[1] >= r[2];
+        body += "<tr><td>" + r[0] + "</td><td" + (over ? ' class="bad"' : "") + ">" +
+                r[1] + "</td><td>" + r[2] + "</td></tr>";
+      });
+      el("bill-usage").innerHTML = body;
+      el("bill-team").hidden = !isAdmin() || !b.checkout_available;
+      el("bill-business").hidden = !isAdmin() || !b.checkout_available;
+      el("bill-portal").hidden = !isAdmin() || !b.portal_available;
+      if (b.demo) {
+        el("bill-hint").textContent = "This is the public demo workspace; plan limits do not apply.";
+      }
+    }).catch(function () { /* billing panel stays hidden */ });
+  }
+
+  function startCheckout(plan) {
+    api("/api/billing/checkout", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ plan: plan }) })
+      .then(function (r) { if (r.url) { window.location.href = r.url; } })
+      .catch(showErr);
+  }
+
+  function openPortal() {
+    api("/api/billing/portal", { method: "POST" })
+      .then(function (r) { if (r.url) { window.location.href = r.url; } })
+      .catch(showErr);
   }
 
   function load() {
@@ -1190,6 +1245,9 @@ JS = r"""(function () {
     if (el("pr-confirm")) { el("pr-confirm").addEventListener("click", confirmPasswordReset); }
     el("audit-dl").addEventListener("click", downloadAudit);
     el("signout").addEventListener("click", logout);
+    if (el("bill-team")) { el("bill-team").addEventListener("click", function () { startCheckout("team"); }); }
+    if (el("bill-business")) { el("bill-business").addEventListener("click", function () { startCheckout("business"); }); }
+    if (el("bill-portal")) { el("bill-portal").addEventListener("click", openPortal); }
     el("pol-upload").addEventListener("click", uploadPolicies);
     el("run-start").addEventListener("click", function () { startRun(false); });
     if (el("run-agent")) { el("run-agent").addEventListener("click", function () { startRun(true); }); }

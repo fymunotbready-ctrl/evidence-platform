@@ -55,6 +55,57 @@ Demo data is intentionally disposable: with no disk, a restart re-seeds `/demo` 
 next visit. Free Render services sleep when idle, so the first visit can take a few
 seconds; change `plan` to `starter` for always-on.
 
+### Plans and billing
+
+Every workspace starts on a monthly **Trial** and is limited server-side:
+
+| Plan | Questions / month | Seats | Agent runs / month |
+| --- | --- | --- | --- |
+| Trial | 25 | 3 | 10 |
+| Team | 500 | 10 | 200 |
+| Business | 5,000 | 50 | 2,000 |
+
+Limits are enforced where the work happens, not in the browser: a questionnaire
+upload is checked against the question and agent-run allowance before any answer is
+drafted (HTTP `402` with the plan, the limit and an upgrade hint), and adding a user
+is checked against the seat count. Usage is recorded per calendar month (UTC) next to
+the workspace's other state, so it survives a restart on durable storage.
+
+Paid plans are Stripe subscriptions created server-side; the browser only receives the
+hosted Checkout URL, and card details never touch this app. Plan changes arrive on the
+signed webhook, never from a client request.
+
+```bash
+EP_STRIPE_SECRET_KEY=sk_live_...            # Stripe secret key
+EP_STRIPE_PRICE_TEAM=price_...              # recurring price for Team
+EP_STRIPE_PRICE_BUSINESS=price_...          # recurring price for Business
+EP_STRIPE_WEBHOOK_SECRET=whsec_...          # signing secret for the endpoint below
+EP_PUBLIC_URL=https://app.example.com       # used for Stripe return URLs
+```
+
+Point the Stripe webhook at `POST /api/stripe/webhook` and subscribe it to
+`checkout.session.completed`, `customer.subscription.updated` and
+`customer.subscription.deleted`. Events are verified with the `Stripe-Signature` HMAC
+and a 5-minute tolerance; an unsigned or tampered event is rejected with `400`. A
+cancelled, unpaid or expired subscription falls back to Trial limits while the
+workspace's data stays intact; resubscribing restores the paid plan.
+
+`GET /api/billing` returns the plan, limits, usage and whether Checkout is configured;
+`POST /api/billing/checkout` (admin) starts a subscription and
+`POST /api/billing/portal` (admin) opens Stripe's customer portal. The console shows
+all of this under **Plan and usage**. Plan allowances can be tuned per deployment
+without a code change: `EP_LIMIT_<PLAN>_QUESTIONS`, `EP_LIMIT_<PLAN>_SEATS`,
+`EP_LIMIT_<PLAN>_AGENT_RUNS` (for example `EP_LIMIT_TRIAL_QUESTIONS=50`).
+
+### Production deploy
+
+[`render.production.yaml`](render.production.yaml) is the paid, durable variant: a
+starter service with a persistent disk mounted at `/data` (where `EP_DATA`,
+`EVIDENCE_HOME` and `EP_MEMORY_DIR` already point in the image), no demo mode, and the
+Stripe secrets entered in the Render dashboard rather than the repo. Use it for
+customer data; the free [`render.yaml`](render.yaml) stays for the public demo, whose
+data is deliberately disposable.
+
 Then:
 
 1. **Upload policy documents** (.md .txt .csv .docx .pdf). Answers may only cite them.
@@ -185,10 +236,11 @@ asserts the request contract, a grounded LLM draft that is auto-approved, the
   export is a draft a named human approved; approve/reject/edit is recorded in a
   tamper-evident audit log.
 - SSO (trusted-header and OIDC authorization-code login), TOTP MFA, SCIM v2
-  provisioning and emailed password reset are implemented. Webhooks are signed
-  (HMAC-SHA256) and retried with a dead-letter log. Self-serve signup exists, but
-  there is no billing; users can reset their own password by email or change it in
-  the console, and an admin can reset one for them.
+  provisioning, emailed password reset and Stripe billing are implemented. Webhooks
+  are signed (HMAC-SHA256) and retried with a dead-letter log. Self-serve signup
+  creates a Trial workspace; a paid plan requires the Stripe keys above to be set.
+  Users can reset their own password by email or change it in the console, and an
+  admin can reset one for them.
 - No independent penetration test or security certification. The threat model is a
   design review, not a third-party test.
 - The legal drafts are not reviewed by counsel, and the operator's entity name,
