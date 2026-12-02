@@ -103,6 +103,58 @@ all of this under **Plan and usage**. Plan allowances can be tuned per deploymen
 without a code change: `EP_LIMIT_<PLAN>_QUESTIONS`, `EP_LIMIT_<PLAN>_SEATS`,
 `EP_LIMIT_<PLAN>_AGENT_RUNS` (for example `EP_LIMIT_TRIAL_QUESTIONS=50`).
 
+### Taking billing live (Stripe)
+
+Do this once, in Stripe **test mode** first, then repeat in live mode.
+
+1. **Create two Products** in the Stripe dashboard (Products → Add product):
+   - `Evidence Platform — Team` with a recurring monthly price.
+   - `Evidence Platform — Business` with a recurring monthly price.
+   Copy each `price_...` id.
+2. **Activate the Customer Portal** (Settings → Billing → Customer portal): enable
+   cancel, plan change and payment-method update. The console's *Manage billing*
+   button opens it; without this step portal sessions fail.
+3. **Create the webhook endpoint** (Developers → Webhooks → Add endpoint):
+   - URL: `https://<your-host>/api/stripe/webhook` (no trailing slash).
+   - Events: `checkout.session.completed`, `customer.subscription.created`,
+     `customer.subscription.updated`, `customer.subscription.deleted`.
+     (`customer.subscription.created` is optional but harmless and handled.)
+   - Copy the signing secret (`whsec_...`).
+4. **Enable customer emails** (Settings → Emails) for receipts and dunning, or
+   configure Stripe Tax if you charge VAT/sales tax (then set tax behavior on the
+   prices; Checkout passes the price through unchanged).
+5. **Set the env vars** in the host (Render dashboard for `render.production.yaml`):
+
+   ```bash
+   EP_STRIPE_SECRET_KEY=sk_test_...   # sk_live_... in production
+   EP_STRIPE_PRICE_TEAM=price_...
+   EP_STRIPE_PRICE_BUSINESS=price_...
+   EP_STRIPE_WEBHOOK_SECRET=whsec_...
+   EP_PUBLIC_URL=https://app.example.com
+   ```
+
+   `EP_PUBLIC_URL` drives Stripe's return URLs; without it they fall back to the
+   request `Host`, which is wrong behind a proxy.
+6. **Enroll MFA for at least one admin** — `POST /api/billing/checkout` requires an
+   admin with MFA enrolled (`403 mfa_required` otherwise).
+7. **Test end to end** with Stripe's test cards (`4242 4242 4242 4242`), then
+   `stripe trigger` or the dashboard's *Send test webhook*. Verify the workspace
+   moves to Team/Business, that a canceled subscription falls back to Trial
+   limits, and that resubscribing restores the paid plan.
+8. **Switch to live keys** (`sk_live_...`, a live-mode webhook endpoint and its
+   `whsec_...`) and redeploy. Live and test webhooks are separate endpoints.
+
+Notes:
+
+- Checkout starts a subscription; **changing or canceling a plan happens in the
+  portal** (`POST /api/billing/portal`), not by creating a second Checkout session.
+- Plan state changes only through the signed webhook. A client request can never
+  set a plan, and an unsigned or tampered event is rejected with `400`.
+- `past_due` subscriptions keep their paid allowance during Stripe's retry window;
+  `canceled`, `unpaid` and `incomplete_expired` fall back to Trial limits while
+  the workspace's data stays intact.
+- Usage resets per calendar month (UTC). Trial length is `EP_TRIAL_DAYS` (default 14).
+
 ### Production deploy
 
 [`render.production.yaml`](render.production.yaml) is the paid, durable variant: a

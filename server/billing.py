@@ -350,6 +350,11 @@ def create_checkout(root, workspace, plan, success_url, cancel_url, http_post=No
     # Subscription mode always creates a customer, and Stripe rejects
     # ``customer_creation`` outside payment mode.
     state = load(root, workspace)
+    if (state.get("subscription") and state.get("status") in
+            ("active", "trialing", "past_due") and state.get("stripe_customer")):
+        raise RuntimeError(
+            "This workspace already has a subscription; use the billing portal "
+            "to change or cancel it")
     if state.get("stripe_customer"):
         params["customer"] = state["stripe_customer"]
     data = _post("/v1/checkout/sessions", params, http_post=http_post)

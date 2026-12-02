@@ -2537,6 +2537,13 @@ def main():
         raise SystemExit("Set EP_ADMIN_TOKEN first")
     if len(os.environ["EP_ADMIN_TOKEN"]) < 16:
         print("WARNING: EP_ADMIN_TOKEN is shorter than 16 characters", file=sys.stderr, flush=True)
+    _stripe_vars = ("EP_STRIPE_SECRET_KEY", "EP_STRIPE_WEBHOOK_SECRET",
+                    "EP_STRIPE_PRICE_TEAM", "EP_STRIPE_PRICE_BUSINESS")
+    if any(os.environ.get(v) for v in _stripe_vars) and not all(os.environ.get(v) for v in _stripe_vars):
+        print("WARNING: Stripe billing is partially configured (missing: %s); "
+              "checkout and the webhook will not work until all four are set."
+              % ", ".join(v for v in _stripe_vars if not os.environ.get(v)),
+              file=sys.stderr, flush=True)
     if not a.no_backup:
         threading.Thread(target=_maintenance_loop, daemon=True).start()
     print(f"Evidence Engine API on http://{a.host}:{a.port}")
