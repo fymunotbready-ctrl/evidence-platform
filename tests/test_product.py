@@ -15,6 +15,11 @@ from core.ingest import read_docx
 from modules.cybersecurity import memory
 from modules.cybersecurity.questionnaire import _load_rows, read_questions
 
+try:  # the helpers live with the format readers; discover and -m import differently
+    from tests.test_questionnaire_formats import _biff_workbook, _xls_workbook
+except ImportError:  # pragma: no cover - python3 -m unittest discover -s tests
+    from test_questionnaire_formats import _biff_workbook, _xls_workbook
+
 
 def multipart(files):
     b = "----epp" + uuid.uuid4().hex
@@ -180,6 +185,75 @@ class ProductTests(unittest.TestCase):
         self.assertEqual(headers.get("Cache-Control"), "no-store")
         self.assertIn("attachment", headers.get("Content-Disposition", ""))
         self.assertTrue(data.startswith(b"PK"))
+
+    # --- preview and correction --------------------------------------------
+    def test_preview_then_run_with_corrected_questions(self):
+        h, _name = self.workspace()
+        self.upload("/api/policies", h,
+                    [("security.md", b"# Policy\nAll customer data is encrypted at rest with AES-256.\n")])
+        code, out = self.upload(
+            "/api/previews", h,
+            [("q.csv", b"Question\nDo you encrypt data at rest?\nTypo queston\n")])
+        self.assertEqual(code, 200, out)
+        preview = json.loads(out)
+        self.assertEqual(preview["format"], "csv")
+        self.assertEqual(len(preview["questions"]), 2)
+        fixed = ["Do you encrypt customer data at rest?", "Do you require MFA for all staff?"]
+        code, body = self.post_json("/api/questionnaires", h,
+                                    {"preview_id": preview["preview_id"], "questions": fixed})
+        self.assertEqual(code, 200, body)
+        res = json.loads(body)
+        self.assertEqual(res["questions"], 2)
+        code, snap, _ = self.req("GET", f"/api/runs/{res['run_id']}/snapshot", headers=h)
+        self.assertEqual(code, 200, snap)
+        self.assertEqual([r["question"] for r in json.loads(snap)["results"]], fixed)
+
+    def test_preview_then_run_a_biff_xls_workbook(self):
+        h, _name = self.workspace()
+        self.upload("/api/policies", h,
+                    [("security.md", b"# Policy\nAll customer data is encrypted at rest with AES-256.\n")])
+        book = _xls_workbook(_biff_workbook(["Do you encrypt data at rest?"]))
+        code, out = self.upload("/api/previews", h, [("q.xls", book)])
+        self.assertEqual(code, 200, out)
+        preview = json.loads(out)
+        self.assertEqual(preview["format"], "xls")
+        self.assertEqual(preview["questions"], ["Do you encrypt data at rest?"])
+        self.assertTrue(any(".xls" in w for w in preview["warnings"]), preview)
+        fixed = ["Do you encrypt customer data at rest?"]
+        code, body = self.post_json("/api/questionnaires", h,
+                                    {"preview_id": preview["preview_id"], "questions": fixed})
+        self.assertEqual(code, 200, body)
+        res = json.loads(body)
+        self.assertEqual(res["questions"], 1)
+        code, snap, _ = self.req("GET", f"/api/runs/{res['run_id']}/snapshot", headers=h)
+        self.assertEqual(code, 200, snap)
+        self.assertEqual([r["question"] for r in json.loads(snap)["results"]], fixed)
+
+    def test_preview_rejects_an_unsupported_questionnaire(self):
+        h, _name = self.workspace()
+        code, body = self.upload("/api/previews", h, [("q.txt", b"Question\nDo you log in?")])
+        self.assertEqual(code, 400, body)
+        self.assertIn(b".xls", body)
+
+    def test_preview_cannot_be_used_from_another_workspace(self):
+        h1, _n1 = self.workspace()
+        h2, _n2 = self.workspace()
+        self.upload("/api/policies", h2, [("security.md", b"Data is encrypted at rest with AES-256.\n")])
+        code, out = self.upload("/api/previews", h1, [("q.csv", b"Question\nDo you encrypt data?")])
+        self.assertEqual(code, 200, out)
+        pid = json.loads(out)["preview_id"]
+        code, body = self.post_json("/api/questionnaires", h2, {"preview_id": pid})
+        self.assertEqual(code, 400, body)
+        self.assertIn(b"preview", body.lower())
+
+    def test_preview_can_be_cancelled(self):
+        h, _name = self.workspace()
+        code, out = self.upload("/api/previews", h, [("q.csv", b"Question\nDo you encrypt data?")])
+        self.assertEqual(code, 200, out)
+        pid = json.loads(out)["preview_id"]
+        self.assertEqual(self.req("DELETE", "/api/previews/" + pid, headers=h)[0], 200)
+        code, body = self.post_json("/api/questionnaires", h, {"preview_id": pid})
+        self.assertEqual(code, 400, body)
 
     # --- failure handling --------------------------------------------------
     def test_bad_pdf_is_a_clear_400_and_leaves_no_run(self):

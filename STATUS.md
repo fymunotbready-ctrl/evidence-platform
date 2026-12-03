@@ -20,19 +20,42 @@ Updated 2026-12-03.
 - Demo banner says changes are temporary and links to reset.
 - The review queue shows flagged answers; finalize blocks while anything is
   pending.
-- Landing page and console share a warm, clean Vanta-inspired visual system.
+- Landing page and console share an Apple-like system: white and black with
+  grey panels and blue accents, SF Pro typography, tight tracking.
 - Console puts the work panels first and account/billing/admin settings last.
 - The workspace heading and work panels lead; account, team and settings follow.
 - Mobile runs and team tables stack into cards instead of overflowing.
 - The demo seeds and answers in under a second here; a test enforces <30s.
 - Review scrolled below the sticky header instead of underneath it.
 - Existing tests cover the demo, demo safety, billing, review and finalize.
+- Tests cover PDF/`.xls` reading, the preview/correction API and preview
+  isolation between workspaces.
+- A BIFF `.xls` upload is taken through preview/correction into a run in one
+  end-to-end API test.
 
 ## Partly done
 
-- **M2:** `.xlsx`, `.docx` and `.csv` questionnaires are read and answers are
-  written back. `.xls` and text-based `.pdf` questionnaires, a correction/preview
-  step, and preserving original formatting are not implemented.
+- **M2:** `.xlsx`, `.xls`, `.docx`, `.csv` and text-based `.pdf` questionnaires
+  are read. Every upload now opens a preview/correction step: the parsed questions
+  can be fixed, removed or added before any answer is drafted, and a run from a
+  preview answers the corrected text. Unsupported or scanned files get a clear 400.
+  Not implemented: writing answers back into the original PDF/`.xls` (exports are
+  still `.xlsx`) and preserving the original questionnaire formatting.
+- **M3:** `server/drive.py` (list, download, upload), `server/google_oauth.py`
+  (code exchange, a 0600 token per workspace, refresh before the access token
+  expires, revoke on disconnect) and the connect/status/disconnect routes (501
+  until the OAuth app is configured; the connector list marks it not
+  configured) exist. A Drive file or folder imports through `google_drive` into
+  policies or the editable questionnaire preview, and a finalized run's
+  `final.xlsx` uploads back as a new `<source name> — answers.xlsx` (409 until
+  the run is finalized; the source name keeps its spaces and em dash). The console has a Google Drive panel (connect via the consent URL, masked account,
+  folder browser at `GET /api/connectors/google/files`, import policies, open a
+  questionnaire in the preview, disconnect), hidden until the OAuth app is
+  configured. `tests/test_google_connector.py` covers the full flow end to end:
+  connect → import policy → import a questionnaire into the editable preview →
+  correct → run → finalize → push, with the fake Drive recording one `.xlsx`
+  upload (`q — answers.xlsx`); isolation, revoke, expiry and the 501/400/409
+  failure paths are covered too.
 - **M5:** review queue, roles, audit and blocking export exist. Category
   assignment, email/Slack notifications and due dates do not.
 - **M6:** a public workspace trust page exists from approved answers. The
@@ -41,11 +64,10 @@ Updated 2026-12-03.
   time-to-first-approved-answer flow and onboarding friction list do not.
 - **M8:** the synthetic benchmark exists. Real permissioned questionnaires with a
   human answer key do not.
+- **M4:** approved-answer memory is learned on finalize and reused on the next run (skipping the engine) for paraphrased questions; reused answers are surfaced in the run response, the export (`status = reused`) and the finalize audit entry; entries carry a policy-file hash and are marked stale when their source policy is replaced or its hash changes. Stale entries are excluded from reuse and from the trust center.
 
 ## Not started
 
-- M3 Google Drive connector and the connector interface.
-- M4 approved-answer library with sticky reuse and stale marking.
 - M6 publishing a trust page with explicit confirm/unpublish controls.
 - M7 measured onboarding and friction fixes.
 
@@ -60,8 +82,11 @@ Updated 2026-12-03.
 
 ## Next
 
-1. Start M2: add a preview/correction step before answering, then add text-based
-   PDF and `.xls` questionnaire support with clear unsupported-format messages.
-2. Collect the permissioned real questionnaires and answer key needed for M8.
-3. Keep the demo deployment on `render.yaml` and do not point demo mode at real
+1. Preserve original questionnaire formatting on export, or write answers back
+   into the uploaded PDF/`.xls` instead of a new `.xlsx`.
+2. M3 is complete through step 7 (console panel and end-to-end API test). The
+   remaining blocker is the human-only Google Cloud OAuth app and consent screen;
+   the file-by-file outline and step status are in `docs/M3_GOOGLE_DRIVE.md`.
+3. Collect the permissioned real questionnaires and answer key needed for M8.
+4. Keep the demo deployment on `render.yaml` and do not point demo mode at real
    customer data.

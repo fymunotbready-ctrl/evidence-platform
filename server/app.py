@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 from core import agent as _agent_mod
 from core.ingest import SUPPORTED
-from server import auth, backup, billing, ui
+from server import auth, backup, billing, drive, ui
 from modules.cybersecurity import memory
 from modules.cybersecurity import cli as _cli
 from modules.cybersecurity.cli import _engine, _answer_all
@@ -31,7 +31,7 @@ from modules.cybersecurity.questionnaire import read_questions, write_answers, f
 
 TENANT_RE = re.compile(r"^[a-z0-9-]{1,40}$")
 MAX_BODY = 20 * 1024 * 1024
-Q_EXT = (".xlsx", ".docx", ".csv")
+Q_EXT = (".xlsx", ".xls", ".docx", ".csv", ".pdf")
 LOCK = threading.Lock()
 LOGLOCK = threading.Lock()
 DEMO_TENANT = "demo"
@@ -248,6 +248,21 @@ def root():
 
 def tenant_dir(tenant, *parts):
     return os.path.join(root(), "tenants", tenant, *parts)
+
+
+def _source_stem(rd):
+    """The questionnaire's name without its extension, for the Drive export."""
+    try:
+        with open(os.path.join(rd, "meta.json")) as f:
+            name = str(json.load(f).get("name") or "")
+    except (OSError, ValueError, AttributeError):
+        name = ""
+    # The export name is read by the customer, so it keeps the source name as it
+    # was written (spaces and the em dash included). drive.safe_name() only
+    # strips path-like parts; the upload rule that replaces characters would
+    # turn "q — 2026" into "q___2026".
+    stem = os.path.splitext(drive.safe_name(name))[0]
+    return stem or "questionnaire"
 
 
 def safe_name(name):
@@ -558,6 +573,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/connectors":
             import server.connectors as C
             return self._send(200, {"connectors": C.list_connectors()})
+        if self.path == "/api/connectors/google/status":
+            if not self._need("reviewer"):
+                return
+            return self._google_status(t)
+        if self.path.startswith("/api/connectors/google/files"):
+            if not self._need("reviewer"):
+                return
+            return self._google_files(t)
         if self.path == "/api/api-keys":
             if not self._need("admin"):
                 return
@@ -680,6 +703,10 @@ class Handler(BaseHTTPRequestHandler):
             if self._csrf_blocked():
                 return
             t = user["workspace"]
+            if self.path == "/api/connectors/google/connect":
+                if not self._need("reviewer"):
+                    return
+                return self._google_connect(t, user)
             if self.path == "/api/billing/checkout":
                 if not self._need("admin"):
                     return
@@ -759,6 +786,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._need("admin"):
                     return
                 return self._webhooks_create(self._tenant())
+            if self.path == "/api/previews":
+                if not self._need("reviewer"):
+                    return
+                return self._preview_create(t)
             if self.path == "/api/agent/questionnaires":
                 if not self._need("reviewer"):
                     return
@@ -788,6 +819,9 @@ class Handler(BaseHTTPRequestHandler):
                                     "upgrade": "/api/billing/checkout"})
         except PermissionError as e:
             return self._send(403, {"error": str(e)})
+        except drive.DriveError as e:
+            # A Drive failure is the caller's to fix: reconnect or pick another file.
+            return self._send(400, {"error": str(e)})
         except (ValueError, RuntimeError) as e:
             return self._send(400, {"error": str(e)})
         except KeyError:
@@ -820,6 +854,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "Sign in first"})
         if self._csrf_blocked():
             return
+        if self.path == "/api/connectors/google":
+            if not self._need("reviewer"):
+                return
+            return self._google_disconnect(user["workspace"], user)
         ak = re.fullmatch(r"/api/api-keys/([A-Za-z0-9_-]+)", self.path)
         if ak:
             if not auth.at_least(user["role"], "admin"):
@@ -830,6 +868,11 @@ class Handler(BaseHTTPRequestHandler):
             if not auth.at_least(user["role"], "admin"):
                 return self._send(403, {"error": "Admins only"})
             return self._webhooks_delete(user["workspace"], wh.group(1))
+        pv = re.fullmatch(r"/api/previews/([0-9a-f]{32})", self.path)
+        if pv:
+            if not self._need("reviewer"):
+                return
+            return self._preview_delete(user["workspace"], pv.group(1))
         _MFA_RECOVERY_DEL = {"/api/mfa/recovery-codes", "/api/mfa/recovery_codes",
                              "/api/mfa/recovery", "/api/mfa/backup-codes",
                              "/api/mfa/backup_codes"}
@@ -1969,14 +2012,174 @@ class Handler(BaseHTTPRequestHandler):
     def _connector_import(self, t):
         import server.connectors as C
         body = json.loads(self._body() or b"{}")
+        if body.get("connector") == "google_drive":
+            return self._google_drive_import(t, body.get("params") or {})
         qs = C.pull(body.get("connector"), body.get("params"))
         return self._send(200, {"questions": qs, "count": len(qs)})
+
+    def _google_drive_import(self, t, params):
+        """Import Drive files through the same paths as a local upload.
+
+        A policy document is validated and saved into tenants/<t>/policies/
+        like _upload_policies(); a questionnaire opens the editable preview, so
+        nothing is answered straight from Drive. Every import is audited with the
+        Drive file ids and never with file contents.
+        """
+        import server.connectors as C
+        import server.google_oauth as G
+        if not G.configured():
+            return self._send(501, {"error": "Google Drive is not configured"})
+        user = self._auth()
+        stored = G.load(root(), t)
+        if not stored:
+            return self._send(400, {"error": "Google Drive is not connected; connect it first"})
+        files = C.pull("google_drive", params, G.access_token(root(), t))
+        if not files:
+            raise ValueError("No files found in Google Drive")
+        kind = str(params.get("kind") or "").strip().lower()
+        policies, questionnaires = [], []
+        for f in files:
+            ext = os.path.splitext(f["name"])[1].lower()
+            if kind == "policy":
+                policies.append(f)
+            elif kind == "questionnaire":
+                questionnaires.append(f)
+            elif ext in Q_EXT:
+                questionnaires.append(f)
+            else:
+                policies.append(f)
+        # Validate everything before writing, so a rejected file leaves nothing.
+        for f in policies:
+            name = safe_name(f["name"])
+            if not name or os.path.splitext(name)[1].lower() not in SUPPORTED:
+                raise ValueError("Unsupported policy file: %s" % f["name"])
+        if len(questionnaires) > 1:
+            raise ValueError("Import one questionnaire at a time")
+        out = {"connector": "google_drive"}
+        if policies:
+            d = tenant_dir(t, "policies")
+            os.makedirs(d, exist_ok=True)
+            for f in policies:
+                with open(os.path.join(d, safe_name(f["name"])), "wb") as fh:
+                    fh.write(f["data"])
+            out["saved"] = [safe_name(f["name"]) for f in policies]
+        if questionnaires:
+            f = questionnaires[0]
+            out.update(self._preview_from_bytes(t, safe_name(f["name"]), f["data"]))
+        self._audit(user, "drive.import", {
+            "kind": kind or "auto",
+            "file_ids": [f.get("drive_id") for f in files],
+            "saved": len(policies), "preview": bool(questionnaires)})
+        return self._send(200, out)
 
     def _connector_push(self, t):
         import server.connectors as C
         body = json.loads(self._body() or b"{}")
+        if body.get("connector") == "google_drive":
+            return self._google_drive_push(t, body.get("params") or {}, self._auth())
         res = C.push(body.get("connector"), body.get("params"), body.get("answers", []))
         return self._send(200, res)
+
+    def _google_drive_push(self, t, params, user):
+        """Upload a finalized run's export to Drive as a new file.
+
+        The finalized workbook is the only thing that leaves the workspace, so a
+        run still waiting on review is a 409: nothing is uploaded and no export
+        is sent back to the customer automatically. The audit entry carries the
+        run id, file id and Drive file name, never the workbook contents.
+        """
+        import server.drive as D
+        import server.google_oauth as G
+        if not G.configured():
+            return self._send(501, {"error": "Google Drive is not configured"})
+        if not G.load(root(), t):
+            return self._send(400, {"error": "Google Drive is not connected; connect it first"})
+        run_id = str(params.get("run_id") or "").strip()
+        if not re.fullmatch(r"[0-9a-f]{32}", run_id):
+            raise ValueError("Choose a finalized run to export to Google Drive")
+        rd = tenant_dir(t, "runs", run_id)
+        if not os.path.isfile(os.path.join(rd, "results.json")):
+            return self._send(404, {"error": "Not found"})
+        final = os.path.join(rd, "final.xlsx")
+        if not os.path.isfile(final):
+            return self._send(409, {"error": "Finalize the run before exporting it to Google Drive"})
+        with open(final, "rb") as f:
+            data = f.read()
+        folder_id = str(params.get("folder_id") or "").strip() or None
+        up = D.upload(G.access_token(root(), t),
+                      "%s — answers.xlsx" % _source_stem(rd), data, folder_id)
+        self._audit(user, "drive.push", {"run_id": run_id,
+                                        "file_id": up["file_id"],
+                                        "name": up["name"]})
+        return self._send(200, {"uploaded": True, "file_id": up["file_id"],
+                                "name": up["name"]})
+
+    # --- Google Drive connector ---------------------------------------------
+    def _google_not_configured(self):
+        import server.google_oauth as G
+        if G.configured():
+            return False
+        self._send(501, {"error": "Google Drive is not configured"})
+        return True
+
+    def _google_status(self, t):
+        """The connection plus the consent URL the console's Connect opens.
+
+        The URL carries only the public client id and the redirect a code comes
+        back to; no token is ever returned here.
+        """
+        import server.google_oauth as G
+        if self._google_not_configured():
+            return
+        out = G.status(root(), t)
+        out["redirect"] = self._google_redirect()
+        out["auth_url"] = G.auth_url(out["redirect"])
+        return self._send(200, out)
+
+    def _google_redirect(self):
+        uri = (os.environ.get("EP_GOOGLE_REDIRECT_URI") or "").strip()
+        if uri:
+            return uri
+        host = (self.headers.get("Host") or "").split(",")[0].strip()
+        scheme = "https" if (self.headers.get("X-Forwarded-Proto") or "") == "https" else "http"
+        return "%s://%s/app" % (scheme, host) if host else ""
+
+    def _google_files(self, t):
+        """The files in one Drive folder, for the console's file browser."""
+        import server.drive as D
+        import server.google_oauth as G
+        if self._google_not_configured():
+            return
+        if not G.load(root(), t):
+            return self._send(400, {"error": "Google Drive is not connected; connect it first"})
+        qs = parse_qs(urlparse(self.path).query)
+        folder_id = (qs.get("folder_id") or [""])[0].strip()
+        page = (qs.get("page_token") or [""])[0].strip() or None
+        out = D.list_files(G.access_token(root(), t), folder_id, page_token=page)
+        return self._send(200, out)
+
+    def _google_connect(self, t, user):
+        import server.google_oauth as G
+        if self._google_not_configured():
+            return
+        body = json.loads(self._body() or b"{}")
+        code = str(body.get("code") or "").strip()
+        redirect = str(body.get("redirect") or "").strip()
+        if not code or not redirect:
+            raise ValueError("code and redirect are required")
+        token = G.exchange(code, redirect)
+        G.save(root(), t, token)
+        self._audit(user, "drive.connect", {"account": token.get("account")})
+        return self._send(200, G.status(root(), t))
+
+    def _google_disconnect(self, t, user):
+        import server.google_oauth as G
+        if self._google_not_configured():
+            return
+        token = G.delete(root(), t)
+        if token:
+            self._audit(user, "drive.disconnect", {"account": token.get("account")})
+        return self._send(200, {"connected": False, "disconnected": bool(token)})
 
     def _upload_policies(self, t):
         files = parse_multipart(self.headers.get("Content-Type", ""), self._body())
@@ -1990,6 +2193,11 @@ class Handler(BaseHTTPRequestHandler):
         for name, data in files:
             with open(os.path.join(d, name), "wb") as f:
                 f.write(data)
+        try:
+            import modules.cybersecurity.memory as _mem
+            _mem.mark_stale(t, [n for n, _ in files])
+        except Exception:
+            pass
         return self._send(200, {"saved": [n for n, _ in files]})
 
     def _sme_questions_get(self, t, run_id):
@@ -2141,7 +2349,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "pending": pending})
             rows = finalize_file(os.path.join(rd, "answers.xlsx"),
                                  os.path.join(rd, "final.xlsx"), items)
-            learned = memory.learn(t, rows)
+            learned = memory.learn(t, rows, policy_root=tenant_dir(t, "policies"))
+            reused = sum(1 for r in results if r.get("reused"))
             fed_learned = 0
             try:
                 import modules.cybersecurity.federated as FED
@@ -2150,6 +2359,7 @@ class Handler(BaseHTTPRequestHandler):
                 fed_learned = 0
             eng.audit.append(user["user_id"], "finalize",
                              {"run_id": run_id, "learned": learned,
+                              "reused": reused,
                               "federated_learned": fed_learned,
                               "reviewer": user["name"], "username": user["username"]})
             try:
@@ -2158,7 +2368,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
         return self._send(200, {"run_id": run_id, "questions": len(rows),
-                                "learned": learned, "federated_learned": fed_learned,
+                                "learned": learned, "reused": reused,
+                                "federated_learned": fed_learned,
                                 "download": f"/api/files/{run_id}/final.xlsx"})
 
     def _metrics(self, t):
@@ -2260,7 +2471,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/trust/"):
             try:
                 import modules.cybersecurity.memory as M
-                mem = M.load(ws)
+                mem = [m for m in M.load(ws) if not m.get("stale")]
             except Exception:
                 mem = []
             return self._send(200, {"workspace": ws, "answers": mem})
@@ -2339,6 +2550,115 @@ class Handler(BaseHTTPRequestHandler):
         """The public demo is a visitor sandbox, not a billed workspace."""
         return tenant == DEMO_TENANT and demo_enabled()
 
+    # --- questionnaire preview / correction --------------------------------
+    def _preview_create(self, t):
+        """Parse an uploaded questionnaire so a human can fix the question list
+        before any answer is drafted. Previewing does not spend plan usage."""
+        files = parse_multipart(self.headers.get("Content-Type", ""), self._body())
+        if len(files) != 1:
+            raise ValueError("Upload exactly one questionnaire file")
+        name, data = files[0]
+        return self._send(200, self._preview_from_bytes(t, name, data))
+
+    def _preview_from_bytes(self, t, name, data):
+        """Parse one questionnaire file into a preview a human can correct.
+
+        Returns the preview payload; raises ValueError for an unsupported or
+        unreadable file and leaves nothing behind. Shared by the upload route and
+        the connectors, so both open the same preview/correction step.
+        """
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in Q_EXT:
+            raise ValueError("Questionnaire must be .xlsx, .xls, .docx, .csv or .pdf")
+        pid = uuid.uuid4().hex
+        pd = tenant_dir(t, "previews", pid)
+        os.makedirs(pd)
+        try:
+            path = os.path.join(pd, "input" + ext)
+            with open(path, "wb") as f:
+                f.write(data)
+            qs = read_questions(path)
+            if not qs:
+                raise ValueError("No questions found in the file")
+            meta = {"name": name, "ext": ext, "questions": qs, "created": time.time()}
+            with open(os.path.join(pd, "preview.json"), "w") as f:
+                json.dump(meta, f)
+        except Exception:
+            shutil.rmtree(pd, ignore_errors=True)  # a rejected preview leaves nothing behind
+            raise
+        self._previews_prune(t)
+        warnings = []
+        if ext == ".pdf":
+            warnings.append("Questions were read from a text-based PDF; check each one.")
+        elif ext == ".xls":
+            warnings.append("Questions were read from the .xls workbook; check each one.")
+        return {"preview_id": pid, "filename": name, "format": ext.lstrip("."),
+                "questions": qs, "warnings": warnings}
+
+    def _previews_prune(self, t, keep=3):
+        base = tenant_dir(t, "previews")
+        if not os.path.isdir(base):
+            return
+        items = []
+        for name in os.listdir(base):
+            p = os.path.join(base, name)
+            if not re.fullmatch(r"[0-9a-f]{32}", name) or not os.path.isdir(p):
+                continue
+            try:
+                items.append((os.path.getmtime(p), p))
+            except OSError:
+                continue
+        items.sort(reverse=True)
+        for _mtime, p in items[keep:]:
+            shutil.rmtree(p, ignore_errors=True)
+
+    def _preview_load(self, t, pid):
+        """The saved preview for this workspace, or a 400 that asks for a re-upload."""
+        if not re.fullmatch(r"[0-9a-f]{32}", pid or ""):
+            raise ValueError("Invalid preview id")
+        pd = tenant_dir(t, "previews", pid)
+        try:
+            with open(os.path.join(pd, "preview.json")) as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            raise ValueError("Unknown or expired preview; upload the questionnaire again")
+        if not isinstance(meta, dict):
+            raise ValueError("Unknown or expired preview; upload the questionnaire again")
+        ext = str(meta.get("ext") or "").lower()
+        if ext not in Q_EXT:
+            raise ValueError("Unknown questionnaire format; upload it again")
+        path = os.path.join(pd, "input" + ext)
+        if not os.path.isfile(path):
+            raise ValueError("The preview file is gone; upload the questionnaire again")
+        return meta, path
+
+    def _preview_delete(self, t, pid):
+        pd = tenant_dir(t, "previews", pid)
+        if not os.path.isdir(pd):
+            return self._send(404, {"error": "Preview not found"})
+        shutil.rmtree(pd, ignore_errors=True)
+        return self._send(200, {"deleted": pid})
+
+    def _correct_questions(self, items):
+        """Validate the human correction: text only, no empty or overlong rows."""
+        if not isinstance(items, list):
+            raise ValueError("questions must be a list of strings")
+        out = []
+        for item in items:
+            if not isinstance(item, str):
+                raise ValueError("Each question must be text")
+            q = re.sub(r"\s+", " ", item).strip()
+            if not q:
+                continue
+            if len(q) > 4000:
+                raise ValueError("A question is too long (max 4000 characters)")
+            out.append(q)
+        if not out:
+            raise ValueError("Keep at least one question")
+        if len(out) > 2000:
+            raise ValueError("Too many questions (max 2000); split the questionnaire")
+        return out
+
     def _billing_get(self, t, user):
         seats = len(auth.list_users(root(), t))
         data = billing.summary(root(), t, seats_used=seats)
@@ -2392,13 +2712,32 @@ class Handler(BaseHTTPRequestHandler):
             return ""
 
     def _run(self, t, agent=False):
-        files = parse_multipart(self.headers.get("Content-Type", ""), self._body())
-        if len(files) != 1:
-            raise ValueError("Upload exactly one questionnaire file")
-        name, data = files[0]
-        ext = os.path.splitext(name)[1].lower()
-        if ext not in Q_EXT:
-            raise ValueError("Questionnaire must be .xlsx, .docx or .csv")
+        ctype = self.headers.get("Content-Type", "") or ""
+        corrected = None
+        if ctype.startswith("multipart/form-data"):
+            files = parse_multipart(ctype, self._body())
+            if len(files) != 1:
+                raise ValueError("Upload exactly one questionnaire file")
+            name, data = files[0]
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in Q_EXT:
+                raise ValueError("Questionnaire must be .xlsx, .xls, .docx, .csv or .pdf")
+        else:
+            try:
+                body = json.loads(self._body() or b"{}")
+            except ValueError:
+                raise ValueError("Send a questionnaire file or a preview id")
+            if not isinstance(body, dict):
+                raise ValueError("Send a questionnaire file or a preview id")
+            meta, path = self._preview_load(t, str(body.get("preview_id") or "").strip())
+            name = safe_name(meta.get("name") or ("questionnaire" + str(meta.get("ext") or "")))
+            ext = str(meta.get("ext") or "").lower()
+            if ext not in Q_EXT:
+                raise ValueError("Unknown questionnaire format; upload it again")
+            with open(path, "rb") as f:
+                data = f.read()
+            if "questions" in body:
+                corrected = self._correct_questions(body.get("questions"))
         policies = self._policy_files(t)
         if not policies:
             raise ValueError("Upload policy documents first")
@@ -2409,6 +2748,10 @@ class Handler(BaseHTTPRequestHandler):
             qpath = os.path.join(rd, "input" + ext)
             with open(qpath, "wb") as f:
                 f.write(data)
+            # The source name is kept so the Drive export can be named after the
+            # questionnaire the customer sent instead of a generic file.
+            with open(os.path.join(rd, "meta.json"), "w") as f:
+                json.dump({"name": name}, f)
             with _tlock(t):
                 _verify_mod.reset_stats()
                 # Per-workspace LLM config (BYO) is applied via a contextvar, not
@@ -2423,7 +2766,7 @@ class Handler(BaseHTTPRequestHandler):
                         llm_cfg = {}
                 override_token = _verify_mod.set_llm_override(llm_cfg if llm_cfg else None)
                 try:
-                    qs = read_questions(qpath)
+                    qs = corrected if corrected is not None else read_questions(qpath)
                     if not qs:
                         raise ValueError("No questions found in the file")
                     if not self._billing_exempt(t):
@@ -2471,6 +2814,7 @@ class Handler(BaseHTTPRequestHandler):
             STATS["runs"] += 1
             STATS["answers"] += len(results)
         review = sum(1 for r in results if r["needs_review"])
+        reused = sum(1 for r in results if r.get("reused"))
         v = _verify_mod.summarize(results)
         if v["status"] == "failed":
             print("verify degraded:", json.dumps({"mode": v["mode"], "error": v["error"],
@@ -2484,6 +2828,7 @@ class Handler(BaseHTTPRequestHandler):
                           "review": review}
         return self._send(200, {"run_id": run_id, "questions": len(results),
                                 "answered": len(results) - review, "needs_review": review,
+                                "reused": reused,
                                 "mode": "agent" if agent else "standard",
                                 "agent": agent_meta, "verify": v,
                                 "download": f"/api/files/{run_id}/answers.xlsx"})

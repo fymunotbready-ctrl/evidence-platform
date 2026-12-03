@@ -20,12 +20,12 @@ LANDING = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Evidence Platform - security questionnaires, answered with evidence</title>
 <style>
-:root{--ink:#0f1110;--muted:#686d66;--line:#e4e4dc;--bg:#f7f6f1;--panel:#fff;--brand:#0e3d32;--accent:#d7f56a}
+:root{--ink:#0a0a0a;--muted:#6e6e73;--muted-2:#86868b;--line:#e5e5ea;--bg:#fff;--paper:#f5f5f7;--panel:#fff;--brand:#0a0a0a;--blue:#0066cc;--blue-2:#2997ff;--accent:#2997ff}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
-body{margin:0;font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}
+body{margin:0;font:16px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Helvetica Neue",Helvetica,Arial,sans-serif;color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;font-feature-settings:"kern" 1,"liga" 1}
 a{color:inherit}
-.site-header{position:sticky;top:0;z-index:20;background:rgba(247,246,241,.88);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
+.site-header{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.86);backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid var(--line)}
 .header-inner{max-width:1180px;margin:0 auto;padding:16px 24px;display:flex;align-items:center;gap:24px}
 .brand{font-size:17px;font-weight:700;letter-spacing:-.03em;text-decoration:none;display:flex;gap:6px;align-items:baseline}
 .brand span{font-weight:500;color:var(--muted)}
@@ -35,34 +35,34 @@ nav a:hover{color:var(--ink)}
 .nav-cta{color:var(--ink)!important;font-weight:650}
 main{max-width:1180px;margin:0 auto;padding:72px 24px 96px}
 .hero{display:grid;grid-template-columns:1.1fr .9fr;gap:72px;align-items:center;min-height:560px}
-.eyebrow{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:600;color:var(--brand);margin:0 0 24px}
-.dot{width:7px;height:7px;border-radius:50%;background:var(--brand);display:inline-block}
-h1{font-size:clamp(52px,7vw,78px);line-height:.98;letter-spacing:-.06em;font-weight:650;margin:0 0 26px;max-width:760px}
-h1 em{font-style:normal;color:var(--brand)}
+.eyebrow{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:600;letter-spacing:-.005em;color:var(--blue);margin:0 0 24px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--blue);display:inline-block}
+h1{font-size:clamp(52px,7vw,78px);line-height:.98;letter-spacing:-.055em;font-weight:600;margin:0 0 26px;max-width:760px}
+h1 em{font-style:normal;color:var(--muted-2)}
 .lede{font-size:19px;line-height:1.55;color:var(--muted);max-width:600px;margin:0 0 32px}
 .cta{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin:0 0 22px}
 .button{display:inline-flex;align-items:center;justify-content:center;height:52px;padding:0 24px;border-radius:10px;background:var(--ink);color:#fff;text-decoration:none;font-weight:650;font-size:15px;transition:background .2s}
-.button:hover{background:var(--brand)}
+.button:hover{background:#1d1d1f}
 .note{font-size:13px;color:var(--muted)}
 .small-note{font-size:13px;color:var(--muted);margin:0;max-width:540px}
-.hero-panel{background:var(--brand);color:#fff;border-radius:16px;padding:22px;min-height:400px;display:flex;flex-direction:column;border:1px solid rgba(255,255,255,.12)}
-.panel-top{display:flex;justify-content:space-between;align-items:center;font-size:12px;letter-spacing:.02em;color:#cfe3da;padding-bottom:20px;border-bottom:1px solid rgba(255,255,255,.15)}
-.status{background:var(--accent);color:#132016;padding:5px 9px;border-radius:99px;font-weight:700;font-size:11px}
+.hero-panel{background:var(--ink);color:#fff;border-radius:18px;padding:22px;min-height:400px;display:flex;flex-direction:column;border:1px solid #1d1d1f}
+.panel-top{display:flex;justify-content:space-between;align-items:center;font-size:12px;letter-spacing:.02em;color:#a1a1a6;padding-bottom:20px;border-bottom:1px solid rgba(255,255,255,.15)}
+.status{background:var(--blue-2);color:#001b3d;padding:5px 9px;border-radius:99px;font-weight:700;font-size:11px}
 .qa{margin-top:24px}
-.question{font-size:13px;color:#a9c9bc;margin:0 0 10px}
+.question{font-size:13px;color:#a1a1a6;margin:0 0 10px}
 .answer{font-size:19px;line-height:1.45;letter-spacing:-.02em;margin:0 0 20px}
 .source-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .source-pill{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:rgba(255,255,255,.12);padding:5px 8px;border-radius:6px}
-.confidence{font-size:12px;color:#a9c9bc}
+.confidence{font-size:12px;color:#a1a1a6}
 .panel-actions{display:flex;gap:8px;margin-top:auto;padding-top:28px}
-.panel-actions span{border:1px solid rgba(255,255,255,.22);border-radius:7px;padding:9px 14px;font-size:12px;color:#dcebe5}
-.panel-actions span:first-child{background:var(--accent);border-color:var(--accent);color:#112016;font-weight:700}
-.strip{border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:90px -24px 0;padding:22px 24px;display:flex;justify-content:center}
+.panel-actions span{border:1px solid rgba(255,255,255,.22);border-radius:8px;padding:9px 14px;font-size:12px;color:#d2d2d7}
+.panel-actions span:first-child{background:var(--blue-2);border-color:var(--blue-2);color:#001b3d;font-weight:700}
+.strip{background:var(--paper);border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:90px -24px 0;padding:22px 24px;display:flex;justify-content:center}
 .strip p{font-size:13px;color:var(--muted);margin:0;text-align:center;max-width:780px}
 .steps{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin-top:64px;border-top:1px solid var(--line)}
 .step{padding:28px 28px 0 0;border-right:1px solid var(--line)}
 .step:last-child{border-right:0;padding-right:0}
-.step-num{font:12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--brand);margin-bottom:20px;display:block}
+.step-num{font:12px/1 "SF Mono",ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--blue);margin-bottom:20px;display:block}
 .step h2{font-size:18px;letter-spacing:-.02em;margin:0 0 8px}
 .step p{color:var(--muted);font-size:14px;margin:0;max-width:290px}
 .statement{margin-top:90px;padding:64px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);text-align:center}
@@ -72,7 +72,7 @@ h1 em{font-style:normal;color:var(--brand)}
 .example-copy p{color:var(--muted);margin:0}
 .example-card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:24px}
 .example-card .q{font-size:15px;font-weight:650;margin:0 0 12px}
-.example-card .a{border-left:2px solid var(--brand);padding:10px 0 10px 16px;margin:0 0 14px;font-size:15px}
+.example-card .a{border-left:2px solid var(--blue);padding:10px 0 10px 16px;margin:0 0 14px;font-size:15px}
 .example-card .cite{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);margin:0}
 footer{max-width:1180px;margin:0 auto;padding:36px 24px 48px;color:var(--muted);font-size:13px;border-top:1px solid var(--line)}
 @media(max-width:900px){.hero{grid-template-columns:1fr;gap:40px;min-height:0;padding-top:20px}.hero-panel{min-height:340px}.steps{grid-template-columns:1fr;border-top:0;margin-top:48px}.step{border-right:0;border-top:1px solid var(--line);padding:24px 0}.statement{margin-top:56px;padding:40px 0}.example{grid-template-columns:1fr;margin-top:48px}main{padding-top:48px}}
@@ -143,11 +143,11 @@ PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Evidence Platform</title>
 <style>
-:root{--ink:#0f1110;--muted:#686d66;--line:#e1e2da;--brand:#0e3d32;--brand-2:#155e4b;--accent:#d7f56a;--ok:#166534;--warn:#8a5a00;--bad:#a11d1d;--bg:#f5f5ef;--panel:#fff}
+:root{--ink:#0a0a0a;--muted:#6e6e73;--muted-2:#86868b;--line:#e5e5ea;--line-2:#d2d2d7;--brand:#0a0a0a;--blue:#0066cc;--blue-2:#2997ff;--accent:#2997ff;--ok:#0066cc;--warn:#8a5a00;--bad:#b3261e;--bg:#f5f5f7;--panel:#fff}
 *{box-sizing:border-box}
 html{scroll-padding-top:84px}
-body{margin:0;font:14.5px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}
-header.site-header{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.9);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
+body{margin:0;font:14.5px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Helvetica Neue",Helvetica,Arial,sans-serif;color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;font-feature-settings:"kern" 1,"liga" 1}
+header.site-header{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.86);backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid var(--line)}
 .header-inner{max-width:1240px;margin:0 auto;padding:15px 24px;display:flex;align-items:center;gap:16px}
 .brand{font-size:17px;font-weight:700;letter-spacing:-.03em;text-decoration:none;display:flex;gap:6px;align-items:baseline;color:var(--ink)}
 .brand span{font-weight:500;color:var(--muted)}
@@ -158,15 +158,15 @@ main{max-width:1240px;margin:0 auto;padding:28px 24px 72px;display:grid;grid-tem
 section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px;min-width:0;scroll-margin-top:84px}
 #msg,#demo-banner{grid-column:1/-1}
 #login-panel{grid-column:1/-1;max-width:800px;width:100%}
-#team-panel,#settings-panel,#run-tools-panel,#review-panel,#runs-panel,#policy-changes-panel{grid-column:1/-1}
+#team-panel,#settings-panel,#run-tools-panel,#review-panel,#runs-panel,#policy-changes-panel,#preview-panel{grid-column:1/-1}
 h2{font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:var(--muted);margin:0 0 18px;font-weight:650}
 h3{font-size:14px;letter-spacing:-.01em;margin:0 0 12px}
 label{display:block;font-size:11.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
 input[type=text],input[type=password],input[type=number],input[type=file],textarea,select{width:100%;padding:10px 11px;border:1px solid var(--line);border-radius:9px;font:inherit;background:#fff;color:var(--ink);outline:none}
-input:focus,textarea:focus,select:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(14,61,50,.08)}
+input:focus,textarea:focus,select:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(0,102,204,.14)}
 textarea{min-height:80px;resize:vertical}
 button{font:inherit;font-size:13px;font-weight:650;padding:9px 14px;border-radius:9px;border:1px solid var(--ink);background:var(--ink);color:#fff;cursor:pointer;transition:background .15s,border-color .15s}
-button:hover{background:var(--brand);border-color:var(--brand)}
+button:hover{background:#1d1d1f;border-color:#1d1d1f}
 button.ghost{background:#fff;color:var(--ink);border-color:var(--line)}
 button.ghost:hover{background:#f4f4ee;border-color:#cfd1c5}
 button.danger{background:#fff;color:var(--bad);border-color:#e7c9c9}
@@ -182,29 +182,32 @@ th,td{text-align:left;padding:9px 7px;border-bottom:1px solid var(--line);vertic
 th{color:var(--muted);font-weight:650;font-size:10.5px;text-transform:uppercase;letter-spacing:.09em}
 .msg{padding:11px 13px;border-radius:9px;font-size:13px;display:none;border:1px solid transparent}
 .msg.show{display:block}
-.msg.ok{background:#eef7f1;color:var(--ok);border-color:#d5ead9}
+.msg.ok{background:#eef5fd;color:var(--ok);border-color:#d2e5fb}
 .msg.warn{background:#fbf5e6;color:var(--warn);border-color:#eee0bc}
 .msg.bad{background:#fbeeee;color:var(--bad);border-color:#edd2d2}
 .item{border:1px solid var(--line);border-radius:11px;padding:14px;margin-bottom:12px;background:#fcfcf9}
 .item q{display:block;font-weight:650;margin-bottom:8px;font-size:14px}
-.item .ans{background:#fff;border-left:2px solid var(--brand);padding:9px 12px;margin:8px 0;white-space:pre-wrap;font-size:13.5px}
+.item .ans{background:#fff;border-left:2px solid var(--blue);padding:9px 12px;margin:8px 0;white-space:pre-wrap;font-size:13.5px}
 .meta{color:var(--muted);font-size:12px;line-height:1.45}
 .buttons{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .badge{display:inline-block;padding:3px 8px;border-radius:99px;font-size:11px;font-weight:650;background:#eef0e8;color:var(--muted)}
 .badge.bad{background:#fbeeee;color:var(--bad)}
-.badge.ok{background:#eef7f1;color:var(--ok)}
+.badge.ok{background:#eef5fd;color:var(--ok)}
 .hint{color:var(--muted);font-size:12.5px;line-height:1.5;margin:8px 0 0}
-.hint a{color:var(--brand)}
+.hint a{color:var(--blue)}
+.preview-item{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:start}
+.preview-item textarea{min-height:56px}
+.preview-item button{align-self:start;margin-top:2px}
 .pw{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#fbfbf8;border:1px dashed #cfd1c5;padding:3px 7px;border-radius:5px;font-size:12px}
-.demo-banner{background:#eef2ea;border:1px solid #d8dfd2;border-radius:11px;padding:12px 14px;font-size:13px;color:#31433b}
-.demo-banner a{color:var(--brand);font-weight:600}
+.demo-banner{background:#f5f5f7;border:1px solid #d2d2d7;border-radius:11px;padding:12px 14px;font-size:13px;color:#1d1d1f}
+.demo-banner a{color:var(--blue);font-weight:600}
 hr{border:0;border-top:1px solid var(--line)}
 [hidden]{display:none!important}
 .console-intro{grid-column:1/-1;padding:16px 0 4px}
-.console-intro .eyebrow{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:700;color:var(--brand);margin:0 0 10px;text-transform:uppercase;letter-spacing:.12em}
+.console-intro .eyebrow{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:700;color:var(--blue);margin:0 0 10px;text-transform:uppercase;letter-spacing:.12em}
 .console-intro h1{font-size:clamp(30px,4vw,42px);line-height:1.03;letter-spacing:-.05em;margin:0 0 8px;font-weight:650}
 .console-intro .hint{max-width:640px;font-size:13px;margin:0}
-@media(max-width:900px){main{grid-template-columns:1fr;padding:20px 16px 56px}#team-panel,#settings-panel,#run-tools-panel,#review-panel,#runs-panel,#policy-changes-panel{grid-column:auto}header .who{display:none}.header-inner{padding:14px 16px}}
+@media(max-width:900px){main{grid-template-columns:1fr;padding:20px 16px 56px}#team-panel,#settings-panel,#run-tools-panel,#review-panel,#runs-panel,#policy-changes-panel,#preview-panel{grid-column:auto}header .who{display:none}.header-inner{padding:14px 16px}}
 @media(max-width:680px){.header-inner{gap:10px;padding:12px 14px}.brand{font-size:16px}.header-inner .ghost.small,.header-inner a.ghost{padding:6px 8px;font-size:11.5px}}
 @media(max-width:680px){
   #runs-panel table thead,#team-panel table thead{display:none}
@@ -399,6 +402,27 @@ hr{border:0;border-top:1px solid var(--line)}
 
   <section id="connectors-panel" hidden>
     <h2>Connectors (import questions / push answers)</h2>
+    <div id="drive-box" hidden>
+      <h3>Google Drive</h3>
+      <p class="meta" id="drive-state">Google Drive is not connected.</p>
+      <div class="buttons">
+        <button id="drive-connect" type="button">Connect Google Drive</button>
+        <button id="drive-disconnect" class="ghost small" type="button" hidden>Disconnect</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div><label for="drive-folder">Folder id</label><input type="text" id="drive-folder" placeholder="paste a Drive folder id"></div>
+        <button id="drive-browse" class="small ghost" type="button">Browse folder</button>
+      </div>
+      <ul class="plain" id="drive-files"></ul>
+      <p class="meta" id="drive-picked">No file chosen.</p>
+      <div class="buttons">
+        <button id="drive-policy" class="small" type="button" disabled>Import policies</button>
+        <button id="drive-questionnaire" class="small" type="button" disabled>Open questionnaire</button>
+      </div>
+      <p class="meta" id="drive-result"></p>
+      <p class="hint">Only the files you import leave Drive. A questionnaire opens the same
+        editable question list as an upload, and nothing is answered from it directly.</p>
+    </div>
     <div class="row">
       <div><label for="conn-name">Connector</label><select id="conn-name"><option value="generic_csv_url">generic_csv_url</option><option value="generic_json_url">generic_json_url</option></select></div>
       <div><label for="conn-params">Params (JSON)</label><input type="text" id="conn-params" placeholder='{"url":"..."}'></div>
@@ -444,12 +468,24 @@ hr{border:0;border-top:1px solid var(--line)}
   <section id="run-panel" hidden>
     <h2>Answer a questionnaire</h2>
     <div class="row" id="run-start-row">
-      <div><label for="qfile">Questionnaire (.xlsx .docx .csv)</label><input type="file" id="qfile"></div>
-      <button id="run-start">Run</button>
-      <button id="run-agent" class="ghost">Run agent</button>
+      <div><label for="qfile">Questionnaire (.xlsx .xls .docx .csv .pdf)</label><input type="file" id="qfile" accept=".xlsx,.xls,.docx,.csv,.pdf"></div>
+      <button id="run-start">Preview</button>
+      <button id="run-agent" class="ghost">Preview for agent</button>
     </div>
-    <p class="hint">The agent pipeline is plan &rarr; retrieve &rarr; draft &rarr; critique &rarr; route. It uses the workspace LLM config when set and otherwise falls back to cited extractive answers.</p>
+    <p class="hint">The file is parsed first, so you can fix the question list before anything is answered. The agent pipeline is plan &rarr; retrieve &rarr; draft &rarr; critique &rarr; route, using the workspace LLM config when set.</p>
     <div id="last-run" class="buttons"></div>
+  </section>
+
+  <section id="preview-panel" hidden>
+    <h2>Preview and correct questions</h2>
+    <p class="meta" id="preview-title"></p>
+    <div id="preview-items"></div>
+    <div class="buttons">
+      <button id="preview-add" class="ghost small">Add a question</button>
+      <button id="preview-cancel" class="ghost">Cancel</button>
+      <button id="preview-run">Answer these questions</button>
+    </div>
+    <p class="hint">Fix wording, remove rows the parser got wrong, or add a question the file missed. Nothing is answered until you continue.</p>
   </section>
 
   <section id="runs-panel" hidden>
@@ -497,6 +533,7 @@ JS = r"""(function () {
   var me = null;
   var currentRun = null;
   var currentFinalized = false;
+  var pendingPreview = null;
 
   function el(id) { return document.getElementById(id); }
   function canReview() { return me && (me.role === "reviewer" || me.role === "admin"); }
@@ -507,7 +544,7 @@ JS = r"""(function () {
     if (!main) { return; }
     // Work first, settings last: a signed-in visitor should land on the run
     // panel, not on password and billing forms.
-    ["login-panel", "run-panel", "runs-panel", "review-panel", "pol-panel",
+    ["login-panel", "run-panel", "preview-panel", "runs-panel", "review-panel", "pol-panel",
      "policy-changes-panel", "sme-panel", "run-tools-panel", "trust-panel",
      "connectors-panel", "account-panel", "billing-panel", "team-panel",
      "settings-panel"].forEach(function (id) {
@@ -565,15 +602,16 @@ JS = r"""(function () {
   function signedOut() {
     me = null;
     currentRun = null;
+    pendingPreview = null;
     el("who").textContent = "Signed out";
     el("signout").hidden = true;
     el("demo-banner").hidden = true;
     el("workspace-head").hidden = true;
     el("login-panel").hidden = false;
     el("pass").value = "";
-    ["team-panel", "account-panel", "pol-panel", "run-panel", "runs-panel", "review-panel",
-     "settings-panel", "connectors-panel", "policy-changes-panel", "sme-panel", "trust-panel",
-     "run-tools-panel", "billing-panel"].forEach(function (id) {
+    ["team-panel", "account-panel", "pol-panel", "run-panel", "preview-panel", "runs-panel",
+     "review-panel", "settings-panel", "connectors-panel", "policy-changes-panel", "sme-panel",
+     "trust-panel", "run-tools-panel", "billing-panel"].forEach(function (id) {
       el(id).hidden = true;
     });
   }
@@ -956,9 +994,81 @@ JS = r"""(function () {
     if (!f) { return show("Choose a questionnaire file first.", "warn"); }
     var fd = new FormData();
     fd.append("file", f, f.name);
-    var endpoint = agent ? "/api/agent/questionnaires" : "/api/questionnaires";
-    show(agent ? "Agent is planning and drafting " + f.name + "..." : "Answering " + f.name + "...", "");
-    api(endpoint, { method: "POST", body: fd }).then(function (res) {
+    show("Reading " + f.name + "...", "");
+    api("/api/previews", { method: "POST", body: fd }).then(function (res) {
+      showPreview(res, agent);
+      clearMsg();
+    }).catch(showErr);
+  }
+
+  function showPreview(res, agent) {
+    // A local upload and a Drive import open the same editable question list, so
+    // a reviewer corrects questions before anything is answered.
+    pendingPreview = { id: res.preview_id, agent: agent, name: res.filename };
+    var title = res.filename + " - " + res.questions.length + " question(s) found in " +
+                res.format + ". Check them before answering.";
+    if (res.warnings && res.warnings.length) { title += " " + res.warnings.join(" "); }
+    el("preview-title").textContent = title;
+    var box = el("preview-items");
+    box.textContent = "";
+    res.questions.forEach(function (q) { box.appendChild(previewRow(q)); });
+    el("preview-panel").hidden = false;
+    el("preview-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function previewRow(q) {
+    var row = document.createElement("div");
+    row.className = "item preview-item";
+    var ta = document.createElement("textarea");
+    ta.value = q;
+    ta.setAttribute("aria-label", "Question text");
+    row.appendChild(ta);
+    var remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "small danger";
+    remove.textContent = "Remove";
+    remove.onclick = function () { row.remove(); };
+    row.appendChild(remove);
+    return row;
+  }
+
+  function addPreviewQuestion() {
+    var box = el("preview-items");
+    box.appendChild(previewRow(""));
+    var tas = box.querySelectorAll("textarea");
+    if (tas.length) { tas[tas.length - 1].focus(); }
+  }
+
+  function cancelPreview() {
+    var p = pendingPreview;
+    pendingPreview = null;
+    el("preview-panel").hidden = true;
+    el("qfile").value = "";
+    clearMsg();
+    if (p) { api("/api/previews/" + p.id, { method: "DELETE" }).catch(function () {}); }
+  }
+
+  function answerPreview() {
+    if (!pendingPreview) { return; }
+    var qs = [];
+    el("preview-items").querySelectorAll("textarea").forEach(function (ta) {
+      var v = ta.value.replace(/\s+/g, " ").trim();
+      if (v) { qs.push(v); }
+    });
+    if (!qs.length) { return show("Keep at least one question.", "warn"); }
+    var endpoint = pendingPreview.agent ? "/api/agent/questionnaires" : "/api/questionnaires";
+    show("Answering " + qs.length + " corrected question(s)...", "");
+    api(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ preview_id: pendingPreview.id, questions: qs }) }).then(function (res) {
+        pendingPreview = null;
+        el("preview-panel").hidden = true;
+        el("qfile").value = "";
+        runResult(res);
+        return load();
+      }).catch(showErr);
+  }
+
+  function runResult(res) {
       var v = res.verify || {};
       var line = res.questions + " questions: " + res.answered + " answered with a citation, " +
                  res.needs_review + " need human review.";
@@ -989,9 +1099,6 @@ JS = r"""(function () {
         rv.onclick = function () { openRun(res.run_id); };
         box.appendChild(rv);
       }
-      el("qfile").value = "";
-      return load();
-    }).catch(showErr);
   }
 
   function itemNode(it, locked) {
@@ -1266,6 +1373,127 @@ JS = r"""(function () {
     }).catch(showErr);
   }
 
+  var driveStatus = null;
+  var driveFile = null;
+
+  function loadDrive() {
+    // Hidden while the OAuth app is not configured, like the other optional
+    // integrations, so the console keeps working without Drive.
+    var box = el("drive-box");
+    if (!box) { return; }
+    api("/api/connectors").then(function (d) {
+      var c = (d.connectors || []).filter(function (x) { return x.id === "google_drive"; })[0];
+      box.hidden = !(c && c.configured);
+      if (box.hidden) { return null; }
+      return refreshDrive();
+    }).catch(function () { box.hidden = true; });
+  }
+
+  function refreshDrive() {
+    return api("/api/connectors/google/status").then(function (s) {
+      driveStatus = s;
+      el("drive-state").textContent = s.connected
+        ? "Connected as " + (s.account || "an account") + "."
+        : "Not connected. Imports and exports stay in this workspace until you connect.";
+      el("drive-connect").hidden = !!s.connected;
+      el("drive-disconnect").hidden = !s.connected;
+      el("drive-folder").disabled = !s.connected;
+      el("drive-browse").disabled = !s.connected;
+      if (!s.connected) { pickDriveFile(null); }
+    }).catch(showErr);
+  }
+
+  function connectDrive() {
+    if (!driveStatus || !driveStatus.auth_url) {
+      return show("Google Drive is not configured yet.", "warn");
+    }
+    window.location.href = driveStatus.auth_url;
+  }
+
+  function driveReturn() {
+    // The consent screen comes back here with ?code=, which is exchanged on the
+    // server; the code is not kept in the address bar or in the page.
+    var qs = new URLSearchParams(window.location.search);
+    var code = (qs.get("code") || "").trim();
+    var error = (qs.get("error") || "").trim();
+    if (!code && !error) { return null; }
+    try { history.replaceState({}, "", window.location.pathname); } catch (e) { /* ignore */ }
+    if (error) { return show("Google Drive was not connected: " + error, "warn"); }
+    if (!driveStatus) { return show("Google Drive is not configured here.", "warn"); }
+    return api("/api/connectors/google/connect", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: code, redirect: driveStatus.redirect }) })
+      .then(function () { show("Google Drive connected.", "ok"); return refreshDrive(); })
+      .catch(showErr);
+  }
+
+  function disconnectDrive() {
+    api("/api/connectors/google", { method: "DELETE" }).then(function () {
+      show("Google Drive disconnected.", "ok");
+      el("drive-files").textContent = "";
+      el("drive-folder").value = "";
+      pickDriveFile(null);
+      return refreshDrive();
+    }).catch(showErr);
+  }
+
+  function browseDrive() {
+    var folder = (el("drive-folder").value || "").trim();
+    if (!folder) { return show("Paste a Google Drive folder id first.", "warn"); }
+    show("Listing the Drive folder...", "");
+    api("/api/connectors/google/files?folder_id=" + encodeURIComponent(folder)).then(function (d) {
+      var ul = el("drive-files");
+      ul.textContent = "";
+      if (!(d.files || []).length) {
+        var empty = document.createElement("li");
+        empty.textContent = "No files in this folder.";
+        ul.appendChild(empty);
+        clearMsg();
+        return;
+      }
+      d.files.forEach(function (f) {
+        var li = document.createElement("li");
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "small ghost";
+        b.textContent = f.name + "  (" + (f.mime || "file") + ")";
+        b.onclick = function () { pickDriveFile(f); clearMsg(); };
+        li.appendChild(b);
+        ul.appendChild(li);
+      });
+      clearMsg();
+    }).catch(showErr);
+  }
+
+  function pickDriveFile(f) {
+    driveFile = f || null;
+    el("drive-picked").textContent = driveFile
+      ? "Chosen: " + driveFile.name
+      : "No file chosen.";
+    el("drive-policy").disabled = !driveFile;
+    el("drive-questionnaire").disabled = !driveFile;
+  }
+
+  function importDrive(kind) {
+    if (!driveFile) { return show("Choose a Drive file first.", "warn"); }
+    show("Importing from Google Drive...", "");
+    api("/api/connectors/import", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ connector: "google_drive",
+                             params: { file_id: driveFile.id, kind: kind } }) })
+      .then(function (res) {
+        el("drive-result").textContent = "";
+        if (kind === "policy") {
+          var saved = (res.saved || []).join(", ") || "no files";
+          el("drive-result").textContent = "Saved " + saved + ".";
+          show("Saved " + saved + ".", "ok");
+          return load();
+        }
+        showPreview(res, false);
+        show("Check the questions before anything is answered.", "ok");
+      }).catch(showErr);
+  }
+
   function loadSnapshot() {
     var rid = (el("snap-run").value || "").trim();
     if (!rid) { return show("Enter a run id.", "warn"); }
@@ -1378,6 +1606,9 @@ JS = r"""(function () {
     el("pol-upload").addEventListener("click", uploadPolicies);
     el("run-start").addEventListener("click", function () { startRun(false); });
     if (el("run-agent")) { el("run-agent").addEventListener("click", function () { startRun(true); }); }
+    el("preview-add").addEventListener("click", addPreviewQuestion);
+    el("preview-cancel").addEventListener("click", cancelPreview);
+    el("preview-run").addEventListener("click", answerPreview);
     el("nadd").addEventListener("click", addUser);
     el("signup-form").addEventListener("submit", function (ev) { ev.preventDefault(); signup(); });
     el("llm-save").addEventListener("click", saveLlm);
@@ -1391,6 +1622,15 @@ JS = r"""(function () {
     el("pc-refresh").addEventListener("click", loadPolicyChanges);
     el("pc-accept").addEventListener("click", acceptPolicies);
     el("conn-import").addEventListener("click", importConnector);
+    if (el("drive-connect")) { el("drive-connect").addEventListener("click", connectDrive); }
+    if (el("drive-disconnect")) { el("drive-disconnect").addEventListener("click", disconnectDrive); }
+    if (el("drive-browse")) { el("drive-browse").addEventListener("click", browseDrive); }
+    if (el("drive-policy")) {
+      el("drive-policy").addEventListener("click", function () { importDrive("policy"); });
+    }
+    if (el("drive-questionnaire")) {
+      el("drive-questionnaire").addEventListener("click", function () { importDrive("questionnaire"); });
+    }
     el("sme-load").addEventListener("click", loadSme);
     el("sme-save").addEventListener("click", saveSme);
     el("snap-load").addEventListener("click", loadSnapshot);
@@ -1416,7 +1656,7 @@ JS = r"""(function () {
   api("/api/me").then(function (res) {
     if (!res.user) { signedOut(); return null; }
     signedIn(res.user);
-    return load();
+    return load().then(function () { return loadDrive(); }).then(driveReturn);
   }).catch(function () { signedOut(); });
 }());
 """

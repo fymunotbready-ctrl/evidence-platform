@@ -47,7 +47,8 @@ def _answer_all(eng, tenant, qs):
         if hit:
             results.append({"question": q, "answer": hit["answer"], "confidence": hit["match"],
                             "citations": [{"chunk_id": "memory:" + (hit["source"] or "approved")}],
-                            "needs_review": False, "verification": "memory"})
+                            "needs_review": False, "verification": "memory",
+                            "reused": True, "memory_match": hit.get("match")})
         else:
             r = eng.ask(q)
             r["answer"] = clean_answer(r["answer"])

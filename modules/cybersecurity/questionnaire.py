@@ -1,10 +1,12 @@
 import csv
 import os
 import re
+import struct
 import zipfile
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 
+from core.ingest import read_pdf
 from core.verify import export_fields
 
 HEADERS = ("question", "questions", "control", "requirement")
@@ -113,6 +115,352 @@ def _docx_questions(path):
     return qs
 
 
+# --- PDF questionnaires -------------------------------------------------
+
+def _text_questions(text):
+    """Question-shaped lines from extracted text (PDF or DOCX)."""
+    qs = []
+    for line in (text or "").splitlines():
+        t = re.sub(r"\s+", " ", line).strip()
+        if t and len(t) > 10 and (t.endswith("?") or NUMBERED.match(t)):
+            qs.append(t)
+    return qs
+
+
+def _pdf_questions(path):
+    """Text-based PDF only. Scanned PDFs get a clear, actionable error."""
+    try:
+        text = read_pdf(path)
+    except (RuntimeError, OSError, ValueError) as e:
+        raise ValueError(str(e) or "Could not read the PDF")
+    return _text_questions(text)
+
+
+# --- Legacy .xls questionnaires -----------------------------------------
+# .xls is either an OLE2 compound file holding BIFF records or the XML
+# SpreadsheetML dialect. Both are read with the standard library, so no
+# optional package is needed for a text questionnaire.
+
+_OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_END_CHAIN = 0xFFFFFFFA
+
+_BIFF_BOF = 0x0809
+_BIFF_SST = 0x00FC
+_BIFF_CONTINUE = 0x003C
+_BIFF_LABELSST = 0x00FD
+_BIFF_LABEL = 0x0204
+_BIFF_NUMBER = 0x0203
+_BIFF_RK = 0x027E
+_BIFF_MULRK = 0x00BD
+_BIFF_BOOLERR = 0x0205
+
+
+def _ole_stream(data, names):
+    """Read one named stream out of an OLE2 compound file."""
+    if len(data) < 512 or not data.startswith(_OLE_MAGIC):
+        raise ValueError("not a valid .xls file")
+    shift = struct.unpack_from("<H", data, 0x1E)[0]
+    if shift not in (9, 12):
+        raise ValueError("not a valid .xls file")
+    size = 1 << shift
+    fat_count = struct.unpack_from("<I", data, 0x2C)[0]
+    dir_start = struct.unpack_from("<I", data, 0x30)[0]
+    mini_cutoff = struct.unpack_from("<I", data, 0x38)[0]
+    mini_start = struct.unpack_from("<I", data, 0x3C)[0]
+    difat_start = struct.unpack_from("<I", data, 0x44)[0]
+    difat_count = struct.unpack_from("<I", data, 0x48)[0]
+
+    def sector(n):
+        off = (n + 1) * size
+        return data[off:off + size]
+
+    difat = list(struct.unpack_from("<109I", data, 0x4C))
+    nxt = difat_start
+    seen = set()
+    for _ in range(min(difat_count, len(data) // size + 1)):
+        if nxt >= _END_CHAIN or nxt in seen:
+            break
+        seen.add(nxt)
+        entries = struct.unpack("<%dI" % (size // 4), sector(nxt))
+        difat.extend(entries[:-1])
+        nxt = entries[-1]
+
+    fat = []
+    for n in difat[:fat_count]:
+        if n >= _END_CHAIN:
+            continue
+        fat.extend(struct.unpack("<%dI" % (size // 4), sector(n)))
+
+    def chain(start, table):
+        out, used, n = [], set(), start
+        while n < _END_CHAIN and n not in used and n < len(table):
+            used.add(n)
+            out.append(n)
+            n = table[n]
+        return out
+
+    directory = b"".join(sector(n) for n in chain(dir_start, fat))
+    entries, root = {}, None
+    for i in range(0, len(directory) - 127, 128):
+        e = directory[i:i + 128]
+        name_len = struct.unpack_from("<H", e, 64)[0]
+        if name_len < 2 or name_len > 64:
+            continue
+        name = e[:name_len - 2].decode("utf-16-le", "replace")
+        etype = e[66]
+        start = struct.unpack_from("<I", e, 116)[0]
+        length = struct.unpack_from("<Q", e, 120)[0]
+        if etype == 5:
+            root = (start, length)
+        elif etype == 2:
+            entries[name] = (start, length)
+    name = next((n for n in names if n in entries), None)
+    if name is None:
+        raise ValueError("No Excel workbook found in the .xls file")
+    start, length = entries[name]
+    if length < mini_cutoff:
+        if root is None:
+            raise ValueError("No Excel workbook found in the .xls file")
+        mini_fat = []
+        for n in chain(mini_start, fat):
+            mini_fat.extend(struct.unpack("<%dI" % (size // 4), sector(n)))
+        container = b"".join(sector(n) for n in chain(root[0], fat))
+        blob = b"".join(container[n * 64:(n + 1) * 64] for n in chain(start, mini_fat))
+    else:
+        blob = b"".join(sector(n) for n in chain(start, fat))
+    return blob[:length]
+
+
+class _SstReader:
+    """Read the shared string table across SST/CONTINUE record chunks."""
+
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.ci = 0
+        self.pos = 0
+        self.compressed = True
+
+    def _next(self):
+        while self.ci < len(self.chunks):
+            chunk = self.chunks[self.ci]
+            if self.pos < len(chunk):
+                return True
+            self.ci += 1
+            self.pos = 0
+            if self.ci < len(self.chunks) and self.chunks[self.ci]:
+                self.compressed = bool(self.chunks[self.ci][0] & 1)
+                self.pos = 1
+        return False
+
+    def read(self, n):
+        out = bytearray()
+        while n > 0 and self._next():
+            chunk = self.chunks[self.ci]
+            take = min(n, len(chunk) - self.pos)
+            out += chunk[self.pos:self.pos + take]
+            self.pos += take
+            n -= take
+        return bytes(out)
+
+    def skip(self, n):
+        while n > 0:
+            part = self.read(min(n, 4096))
+            if not part:
+                break
+            n -= len(part)
+
+    def read_char(self):
+        while self._next():
+            chunk = self.chunks[self.ci]
+            if self.compressed:
+                b = chunk[self.pos]
+                self.pos += 1
+                return chr(b) if b else ""
+            if self.pos + 1 < len(chunk):
+                c = struct.unpack_from("<H", chunk, self.pos)[0]
+                self.pos += 2
+                return chr(c) if c else ""
+            self.ci += 1
+            self.pos = 0
+            if self.ci < len(self.chunks) and self.chunks[self.ci]:
+                self.compressed = bool(self.chunks[self.ci][0] & 1)
+                self.pos = 1
+        return ""
+
+
+def _xls_string_table(chunks):
+    if not chunks:
+        return []
+    reader = _SstReader(chunks)
+    head = reader.read(8)
+    if len(head) < 8:
+        return []
+    _total, unique = struct.unpack("<II", head)
+    out = []
+    for _ in range(min(unique, 100000)):
+        hdr = reader.read(3)
+        if len(hdr) < 3:
+            break
+        cch = struct.unpack_from("<H", hdr, 0)[0]
+        flags = hdr[2]
+        reader.compressed = bool(flags & 1)
+        text = "".join(reader.read_char() for _ in range(cch))
+        if flags & 0x08:
+            b = reader.read(2)
+            reader.skip(4 * (struct.unpack("<H", b)[0] if len(b) == 2 else 0))
+        if flags & 0x04:
+            b = reader.read(4)
+            reader.skip(struct.unpack("<I", b)[0] if len(b) == 4 else 0)
+        out.append(text)
+    return out
+
+
+def _xls_rk(value):
+    if value & 0x02:
+        n = value >> 2
+        if n & 0x20000000:
+            n -= 0x40000000
+        num = float(n)
+    else:
+        num = struct.unpack("<d", struct.pack("<Q", (value & 0xFFFFFFFC) << 32))[0]
+    if value & 0x01:
+        num /= 100.0
+    return num
+
+
+def _xls_num(num):
+    if isinstance(num, float):
+        return str(int(num)) if num.is_integer() else ("%.12g" % num)
+    return str(num)
+
+
+def _biff_rows(stream):
+    records, i = [], 0
+    while i + 4 <= len(stream):
+        code, length = struct.unpack_from("<HH", stream, i)
+        if i + 4 + length > len(stream):
+            break
+        records.append((code, stream[i + 4:i + 4 + length]))
+        i += 4 + length
+    if not records:
+        raise ValueError("No workbook records found in the .xls file")
+    biff8 = True
+    for code, data in records:
+        if code == _BIFF_BOF and len(data) >= 2:
+            biff8 = struct.unpack_from("<H", data, 0)[0] >= 0x0600
+            break
+
+    sst, idx = [], 0
+    while idx < len(records):
+        code, data = records[idx]
+        if code == _BIFF_SST:
+            chunks = [data]
+            j = idx + 1
+            while j < len(records) and records[j][0] == _BIFF_CONTINUE:
+                chunks.append(records[j][1])
+                j += 1
+            sst = _xls_string_table(chunks)
+            idx = j
+            continue
+        idx += 1
+
+    cells = {}
+
+    def put(row, col, value):
+        if value not in ("", None):
+            cells.setdefault(row, {}).setdefault(col, str(value))
+
+    for code, data in records:
+        try:
+            if code == _BIFF_LABELSST and len(data) >= 10:
+                row, col = struct.unpack_from("<HH", data, 0)
+                k = struct.unpack_from("<I", data, 6)[0]
+                put(row, col, sst[k] if k < len(sst) else "")
+            elif code == _BIFF_LABEL and len(data) >= 9:
+                row, col = struct.unpack_from("<HH", data, 0)
+                cch = struct.unpack_from("<H", data, 6)[0]
+                if biff8:
+                    flags = data[8]
+                    start = 9
+                    if flags & 1:
+                        put(row, col, data[start:start + 2 * cch].decode("utf-16-le", "replace"))
+                    else:
+                        put(row, col, data[start:start + cch].decode("latin-1", "replace"))
+                else:
+                    put(row, col, data[8:8 + cch].decode("latin-1", "replace"))
+            elif code == _BIFF_NUMBER and len(data) >= 14:
+                row, col = struct.unpack_from("<HH", data, 0)
+                put(row, col, _xls_num(struct.unpack_from("<d", data, 6)[0]))
+            elif code == _BIFF_RK and len(data) >= 10:
+                row, col = struct.unpack_from("<HH", data, 0)
+                put(row, col, _xls_num(_xls_rk(struct.unpack_from("<I", data, 6)[0])))
+            elif code == _BIFF_MULRK and len(data) >= 12:
+                row = struct.unpack_from("<H", data, 0)[0]
+                first = struct.unpack_from("<H", data, 2)[0]
+                count = (len(data) - 6) // 6
+                for k in range(max(0, count)):
+                    value = struct.unpack_from("<I", data, 6 + k * 6)[0]
+                    put(row, first + k, _xls_num(_xls_rk(value)))
+            elif code == _BIFF_BOOLERR and len(data) >= 8:
+                row, col = struct.unpack_from("<HH", data, 0)
+                if not data[7]:
+                    put(row, col, "TRUE" if data[6] else "FALSE")
+        except (struct.error, IndexError):
+            continue
+
+    rows = []
+    for row in sorted(cells):
+        line = cells[row]
+        rows.append([line.get(c, "") for c in range(max(line) + 1)])
+    return rows
+
+
+def _spreadsheetml_rows(data):
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        raise ValueError("not a valid .xls file")
+    rows = []
+    for elem in root.iter():
+        if elem.tag.rsplit("}", 1)[-1] != "Row":
+            continue
+        cells, next_col = [], 0
+        for cell in elem:
+            if cell.tag.rsplit("}", 1)[-1] != "Cell":
+                continue
+            idx = None
+            for key, value in cell.attrib.items():
+                if key.rsplit("}", 1)[-1] == "Index":
+                    try:
+                        idx = int(value) - 1
+                    except ValueError:
+                        idx = None
+            if idx is not None:
+                while len(cells) < idx:
+                    cells.append("")
+                next_col = idx
+            while len(cells) < next_col:
+                cells.append("")
+            text = "".join(t.text or "" for t in cell.iter()
+                           if t.tag.rsplit("}", 1)[-1] == "Data")
+            cells.append(text)
+            next_col += 1
+        if cells:
+            rows.append(cells)
+    return rows
+
+
+def _xls_rows(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    if data.startswith(_OLE_MAGIC):
+        return _biff_rows(_ole_stream(data, ("Workbook", "Book")))
+    head = data[:4096]
+    if b"<Workbook" in head or b"urn:schemas-microsoft-com:office:spreadsheet" in head:
+        return _spreadsheetml_rows(data)
+    raise ValueError(f"{os.path.basename(str(path))} is not a valid .xls file")
+
+
 def _load_rows(path):
     ext = _ext(path)
     if ext == ".csv":
@@ -120,7 +468,9 @@ def _load_rows(path):
             return [r for r in csv.reader(f) if r and any(c.strip() for c in r)]
     if ext == ".xlsx":
         return [r for r in _xlsx_rows(path) if any(str(c).strip() for c in r)]
-    raise ValueError(f"Unsupported questionnaire type '{ext}'. Use .csv, .xlsx or .docx")
+    if ext == ".xls":
+        return [r for r in _xls_rows(path) if any(str(c).strip() for c in r)]
+    raise ValueError(f"Unsupported questionnaire type '{ext}'. Use .csv, .xlsx, .xls or .docx")
 
 
 def _save_rows(path, rows):
@@ -132,8 +482,11 @@ def _save_rows(path, rows):
 
 
 def read_questions(path):
-    if _ext(path) == ".docx":
+    ext = _ext(path)
+    if ext == ".docx":
         return _docx_questions(path)
+    if ext == ".pdf":
+        return _pdf_questions(path)
     rows = _load_rows(path)
     if not rows:
         return []
@@ -162,8 +515,13 @@ def write_answers(path, results):
         fws = r.get("frameworks")
         if fws is None and _fw is not None:
             fws = _fw.tag(r["question"], r["answer"])
-        rows.append([r["question"], r["answer"], r["confidence"], src,
-                     "needs_review" if r["needs_review"] else "ok",
+        if r.get("needs_review"):
+            status = "needs_review"
+        elif r.get("reused"):
+            status = "reused"
+        else:
+            status = "ok"
+        rows.append([r["question"], r["answer"], r["confidence"], src, status,
                      r.get("verification", "skipped"), info["provider_mode"], info["local_only"],
                      ",".join(fws or [])])
     _save_rows(path, rows)
@@ -181,7 +539,8 @@ def finalize(out_csv, final_csv, queue_items):
     rows = [dict(zip(head, [str(c) for c in r] + [""] * (len(head) - len(r)))) for r in data[1:]]
     final = []
     for r in rows:
-        ans, status = r["answer"], "auto" if r["status"] == "ok" else "PENDING REVIEW"
+        ans, status = r["answer"], ("reused" if r["status"] == "reused"
+                                    else ("auto" if r["status"] == "ok" else "PENDING REVIEW"))
         reviewer = ""
         if r["status"] != "ok":
             for it in reversed(queue_items):
