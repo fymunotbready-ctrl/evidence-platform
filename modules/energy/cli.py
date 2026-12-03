@@ -171,4 +171,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from modules.features import require_non_security
+    blocked = require_non_security()
+    sys.exit(blocked if blocked is not None else main())

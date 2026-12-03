@@ -4,6 +4,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -63,7 +64,10 @@ class DemoTests(unittest.TestCase):
 
     def test_demo_autologin_lands_in_seeded_workspace(self):
         opener = self.opener()
+        started = time.monotonic()
         status, body, _, final_url = self.req(opener, "/demo")
+        self.assertLess(time.monotonic() - started, 30,
+                        "the public demo must seed and answer in under 30 seconds")
         self.assertEqual(status, 200, body)
         self.assertTrue(final_url.endswith("/app"), final_url)
         self.assertIn(b"Evidence Platform", body)

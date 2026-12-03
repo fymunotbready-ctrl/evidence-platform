@@ -145,6 +145,7 @@ PAGE = """<!doctype html>
 <style>
 :root{--ink:#0f1110;--muted:#686d66;--line:#e1e2da;--brand:#0e3d32;--brand-2:#155e4b;--accent:#d7f56a;--ok:#166534;--warn:#8a5a00;--bad:#a11d1d;--bg:#f5f5ef;--panel:#fff}
 *{box-sizing:border-box}
+html{scroll-padding-top:84px}
 body{margin:0;font:14.5px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}
 header.site-header{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.9);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
 .header-inner{max-width:1240px;margin:0 auto;padding:15px 24px;display:flex;align-items:center;gap:16px}
@@ -152,8 +153,9 @@ header.site-header{position:sticky;top:0;z-index:20;background:rgba(255,255,255,
 .brand span{font-weight:500;color:var(--muted)}
 header .who{color:var(--muted);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:42vw}
 .spacer{flex:1}
-main{max-width:1240px;margin:0 auto;padding:28px 24px 72px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
-section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px;min-width:0}
+.header-inner .ghost.small,.header-inner a.ghost{white-space:nowrap}
+main{max-width:1240px;margin:0 auto;padding:28px 24px 72px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-flow:dense;gap:16px;align-items:start}
+section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px;min-width:0;scroll-margin-top:84px}
 #msg,#demo-banner{grid-column:1/-1}
 #login-panel{grid-column:1/-1;max-width:800px;width:100%}
 #team-panel,#settings-panel,#run-tools-panel,#review-panel,#runs-panel,#policy-changes-panel{grid-column:1/-1}
@@ -198,7 +200,31 @@ th{color:var(--muted);font-weight:650;font-size:10.5px;text-transform:uppercase;
 .demo-banner a{color:var(--brand);font-weight:600}
 hr{border:0;border-top:1px solid var(--line)}
 [hidden]{display:none!important}
+.console-intro{grid-column:1/-1;padding:16px 0 4px}
+.console-intro .eyebrow{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:700;color:var(--brand);margin:0 0 10px;text-transform:uppercase;letter-spacing:.12em}
+.console-intro h1{font-size:clamp(30px,4vw,42px);line-height:1.03;letter-spacing:-.05em;margin:0 0 8px;font-weight:650}
+.console-intro .hint{max-width:640px;font-size:13px;margin:0}
 @media(max-width:900px){main{grid-template-columns:1fr;padding:20px 16px 56px}#team-panel,#settings-panel,#run-tools-panel,#review-panel,#runs-panel,#policy-changes-panel{grid-column:auto}header .who{display:none}.header-inner{padding:14px 16px}}
+@media(max-width:680px){.header-inner{gap:10px;padding:12px 14px}.brand{font-size:16px}.header-inner .ghost.small,.header-inner a.ghost{padding:6px 8px;font-size:11.5px}}
+@media(max-width:680px){
+  #runs-panel table thead,#team-panel table thead{display:none}
+  #runs-panel table,#runs-panel tbody,#runs-panel tr,#runs-panel td,
+  #team-panel table,#team-panel tbody,#team-panel tr,#team-panel td{display:block;width:100%}
+  #runs-panel tr,#team-panel tr{padding:12px 0;border-bottom:1px solid var(--line)}
+  #runs-panel td,#team-panel td{border:0;padding:2px 0;font-size:13px}
+  #runs-panel td.buttons,#team-panel td.buttons{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+  #runs-panel td:first-child{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:650}
+  #runs-panel td:first-child::before{content:'Run ';color:var(--muted);font-weight:500}
+  #runs-panel td[colspan]::before{content:none!important}
+  #runs-panel td:nth-child(2)::before{content:'Questions: ';color:var(--muted)}
+  #runs-panel td:nth-child(3)::before{content:'Flagged: ';color:var(--muted)}
+  #runs-panel td:nth-child(4)::before{content:'AI check: ';color:var(--muted)}
+  #team-panel td:nth-child(1)::before{content:'User: ';color:var(--muted)}
+  #team-panel td:nth-child(2)::before{content:'Name: ';color:var(--muted)}
+  #team-panel td:nth-child(3)::before{content:'Role: ';color:var(--muted)}
+  #team-panel td:nth-child(4)::before{content:'Status: ';color:var(--muted)}
+  #team-panel td:first-child{font-weight:650}
+}
 </style>
 </head>
 <body>
@@ -214,6 +240,11 @@ hr{border:0;border-top:1px solid var(--line)}
 <main>
   <div class="demo-banner" id="demo-banner" hidden><strong>Demo workspace.</strong> Changes are temporary. <a href="/demo?reset=1">Reset the demo</a>.</div>
   <div class="msg" id="msg"></div>
+  <div class="console-intro" id="workspace-head" hidden>
+    <p class="eyebrow">Security questionnaires</p>
+    <h1>Your workspace</h1>
+    <p class="hint">Draft from your policies, review every gap, and export only after every decision is recorded.</p>
+  </div>
 
   <section id="login-panel">
     <h2>Sign in</h2>
@@ -471,6 +502,20 @@ JS = r"""(function () {
   function canReview() { return me && (me.role === "reviewer" || me.role === "admin"); }
   function isAdmin() { return me && me.role === "admin"; }
 
+  function arrangeSections() {
+    var main = document.querySelector("main");
+    if (!main) { return; }
+    // Work first, settings last: a signed-in visitor should land on the run
+    // panel, not on password and billing forms.
+    ["login-panel", "run-panel", "runs-panel", "review-panel", "pol-panel",
+     "policy-changes-panel", "sme-panel", "run-tools-panel", "trust-panel",
+     "connectors-panel", "account-panel", "billing-panel", "team-panel",
+     "settings-panel"].forEach(function (id) {
+      var node = el(id);
+      if (node && node.parentNode === main) { main.appendChild(node); }
+    });
+  }
+
   function show(text, kind) {
     var m = el("msg");
     m.textContent = text;
@@ -523,6 +568,7 @@ JS = r"""(function () {
     el("who").textContent = "Signed out";
     el("signout").hidden = true;
     el("demo-banner").hidden = true;
+    el("workspace-head").hidden = true;
     el("login-panel").hidden = false;
     el("pass").value = "";
     ["team-panel", "account-panel", "pol-panel", "run-panel", "runs-panel", "review-panel",
@@ -537,6 +583,7 @@ JS = r"""(function () {
     el("who").textContent = user.name + " (" + user.role + ") - workspace " + user.workspace;
     el("signout").hidden = false;
     el("demo-banner").hidden = !user.demo;
+    el("workspace-head").hidden = false;
     el("login-panel").hidden = true;
     el("account-panel").hidden = false;
     el("account-who").textContent = user.name + " (" + user.username + ", " + user.role +
@@ -1363,6 +1410,7 @@ JS = r"""(function () {
     });
   }
 
+  arrangeSections();
   wire();
   try { localStorage.removeItem("ep_token"); } catch (e) { /* ignore */ }
   api("/api/me").then(function (res) {

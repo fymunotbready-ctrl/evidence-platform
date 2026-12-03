@@ -310,7 +310,7 @@ asserts the request contract, a grounded LLM draft that is auto-approved, the
 - Keep synthetic or non-sensitive data only until a DPA is signed and a restore drill
   has been run.
 
-## Module B (Cybersecurity)
+## Module B (Cybersecurity) - the web product
 
 Answer a questionnaire:
 `python3 -m modules.cybersecurity.cli run CLIENT POLICY_FOLDER questions.csv answers.csv`
@@ -336,13 +336,20 @@ Timeouts and retries: `EP_LLM_TIMEOUT` seconds per attempt (default 30) and
 `EP_LLM_RETRIES` attempts (default 3); only 429, 5xx, timeout and connection
 errors are retried, other HTTP errors fail immediately with their status.
 
-## Module A (Healthcare) - SYNTHETIC data only
+## Other modules (CLI only, disabled by default)
+
+Modules A, C and D are outside the focused web product and are not visible in the
+console. Their commands work only when an operator sets
+`EP_ENABLE_NON_SECURITY_MODULES=1`; otherwise the CLI prints a short disabled
+message and exits.
+
+### Module A (Healthcare) - SYNTHETIC data only
 
 Draft an appeal: `python3 -m modules.healthcare.cli appeal CLIENT POLICY_FOLDER denial.txt [--facts facts.txt]`
 Accuracy check: `python3 -m modules.healthcare.cli eval --log`
 Review queue: `python3 -m modules.cybersecurity.cli review CLIENT`
 
-## Module C (Energy / CloseLoop Pro)
+### Module C (Energy / CloseLoop Pro)
 
 Quote from a bill: `python3 -m modules.energy.cli quote CLIENT "Smith house" --bill-file bill.txt --state AZ --pdf quote.pdf`
 Quote from usage: `... quote CLIENT NAME --kwh-year 10800 --psh 5 --rate 0.15 [--battery-kw 2 --battery-hours 10]`
@@ -350,7 +357,7 @@ Projects: `... projects CLIENT` | `... show CLIENT P-0001` | `... status CLIENT 
 Accuracy check: `python3 -m modules.energy.cli eval --log`
 Default prices, sun hours and rates are APPROXIMATE samples: set your own before quoting real customers.
 
-## Module D (Biotech research evidence finder)
+### Module D (Biotech research evidence finder)
 
 Finds and cites published research. Never gives medical, dosing or treatment advice.
 Ask: `python3 -m modules.biotech.cli ask CLIENT PAPERS_FOLDER "your question"`
