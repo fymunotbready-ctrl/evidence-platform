@@ -473,9 +473,28 @@ def _load_rows(path):
     raise ValueError(f"Unsupported questionnaire type '{ext}'. Use .csv, .xlsx, .xls or .docx")
 
 
+def _write_xls(path, rows):
+    """Write a SpreadsheetML .xls file (readable by Excel and by read_questions)."""
+    body = ['<?xml version="1.0" encoding="UTF-8"?>',
+            '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"',
+            ' xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">',
+            '<Worksheet><Table>']
+    for row in rows:
+        body.append("<Row>")
+        for v in row:
+            body.append('<Cell><Data ss:Type="String">%s</Data></Cell>' % escape(BAD_XML.sub("", str(v))))
+        body.append("</Row>")
+    body.append("</Table></Worksheet></Workbook>")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("".join(body))
+
+
 def _save_rows(path, rows):
-    if _ext(path) == ".xlsx":
+    ext = _ext(path)
+    if ext == ".xlsx":
         _write_xlsx(path, rows)
+    elif ext == ".xls":
+        _write_xls(path, rows)
     else:
         with open(path, "w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerows(rows)

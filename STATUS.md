@@ -39,8 +39,10 @@ Updated 2026-12-03.
   are read. Every upload now opens a preview/correction step: the parsed questions
   can be fixed, removed or added before any answer is drafted, and a run from a
   preview answers the corrected text. Unsupported or scanned files get a clear 400.
-  Not implemented: writing answers back into the original PDF/`.xls` (exports are
-  still `.xlsx`) and preserving the original questionnaire formatting.
+  Answers now write back to `.xls` exports (SpreadsheetML) as well as `.xlsx` and
+  `.csv`; PDF and `.docx` questionnaires still export as `.xlsx` because their
+  original layout cannot be edited safely with the standard library. Original
+  questionnaire formatting is not preserved beyond the normalized question text.
 - **M3:** `server/drive.py` (list, download, upload), `server/google_oauth.py`
   (code exchange, a 0600 token per workspace, refresh before the access token
   expires, revoke on disconnect) and the connect/status/disconnect routes (501
