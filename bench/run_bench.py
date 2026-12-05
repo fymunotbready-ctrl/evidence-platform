@@ -19,7 +19,7 @@ import sys
 import time
 
 from modules.cybersecurity.cli import _engine
-from bench.cases import CASES
+from bench.cases import CASES, DEV_CASES, HELDOUT_CASES
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -66,10 +66,19 @@ def _judge(question, expect, ans, held):
     return "draft" if hit else "miss"
 
 
-def run():
+def _cases_for(case_set="all"):
+    if case_set == "dev":
+        return DEV_CASES
+    if case_set == "heldout":
+        return HELDOUT_CASES
+    return CASES
+
+
+def run(case_set="all"):
+    cases = _cases_for(case_set)
     eng = _bench_engine()
     rows = []
-    for q, expect in CASES:
+    for q, expect in cases:
         r = eng.ask(q)
         ans = r["answer"] or ""
         held = bool(r["needs_review"]) or not r["citations"]
@@ -80,7 +89,7 @@ def run():
     return rows
 
 
-def run_agent(llm_mode="off"):
+def run_agent(llm_mode="off", case_set="all"):
     """Same 55 questions through the five-stage agent instead of Engine.ask.
 
     llm_mode "off" keeps the run deterministic (extractive drafts). "mock" uses
@@ -97,9 +106,10 @@ def run_agent(llm_mode="off"):
                 return agent_mod.draft(question, passage)
             except Exception:
                 return ""
-    results = agent_mod.run(eng, [q for q, _ in CASES], llm=llm)
+    cases = _cases_for(case_set)
+    results = agent_mod.run(eng, [q for q, _ in cases], llm=llm)
     rows = []
-    for (q, expect), r in zip(CASES, results):
+    for (q, expect), r in zip(cases, results):
         ans = r.get("answer") or ""
         held = bool(r.get("needs_review")) or not r.get("citations")
         rows.append({"question": q, "category": category(q),
@@ -266,10 +276,12 @@ def main(argv=None):
     ap.add_argument("--json", help="write raw per-question results here")
     ap.add_argument("--agent", action="store_true",
                     help="also run the agent and compare against the standard pipeline")
+    ap.add_argument("--set", choices=("all", "dev", "heldout"), default="all",
+                    help="which benchmark split to run (default: all)")
     ap.add_argument("--agent-llm", choices=("off", "mock", "local", "hosted"), default="off",
                     help="drafting provider for the agent run (default: off)")
     a = ap.parse_args(argv)
-    rows = run()
+    rows = run(a.set)
     summary = summarize(rows)
     print_table(summary)
     for r in rows:
@@ -277,7 +289,7 @@ def main(argv=None):
             print("%s: %s\n   -> %s" % (r["outcome"].upper(), r["question"], r["answer"][:70]))
     agent_rows = agent_summary = None
     if a.agent:
-        agent_rows = run_agent(a.agent_llm)
+        agent_rows = run_agent(a.agent_llm, a.set)
         agent_summary = summarize(agent_rows)
         print()
         print_table(agent_summary, "AGENT (llm=%s)" % a.agent_llm)

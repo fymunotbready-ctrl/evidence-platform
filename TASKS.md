@@ -8,8 +8,8 @@
 - [B] 1.5 Health check works inside Docker; test with a container smoke script (see BLOCKED.md)
 
 ## Phase 2: Accuracy (the real moat)
-- [ ] 2.1 Build a larger realistic benchmark: 150+ questions across styles (SIG-lite, CAIQ-like, custom SaaS, HIPAA vendor) with 10+ policy docs. Split into dev and held-out. Freeze held-out.
-- [ ] 2.2 Report current baseline on held-out (usable-draft, auto-correct, unsafe, miss) in `docs/ACCURACY.md`
+- [x] 2.1 Build a larger realistic benchmark: 168 questions across 12 policy docs, split into dev (118) and held-out (50); held-out frozen.
+- [x] 2.2 Report current baseline on held-out (usable-draft, auto-correct, unsafe, miss) in `docs/ACCURACY.md`
 - [ ] 2.3 Improve retrieval on DEV only: question normalization, synonym/acronym expansion (MFA/2FA, SOC 2, RTO/RPO, etc.), better chunking, multi-sentence evidence, section-title boosting
 - [ ] 2.4 Add yes/no and "how often/how long" answer-type detection so answers match the question form
 - [ ] 2.5 Add an abstain gate: if evidence is weak, route to review. Unsafe must stay 0.
