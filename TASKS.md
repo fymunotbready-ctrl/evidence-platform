@@ -5,7 +5,7 @@
 - [x] 1.2 All config via env vars; add `.env.example`; fail fast with a clear error on missing required vars
 - [x] 1.3 Secure-cookie flag on when `EP_BASE_URL` is https; test it
 - [ ] 1.4 `docs/DEPLOY.md`: Fly.io, Render and plain-VPS steps; backup + restore steps
-- [ ] 1.5 Health check works inside Docker; test with a container smoke script
+- [B] 1.5 Health check works inside Docker; test with a container smoke script (see BLOCKED.md)
 
 ## Phase 2: Accuracy (the real moat)
 - [ ] 2.1 Build a larger realistic benchmark: 150+ questions across styles (SIG-lite, CAIQ-like, custom SaaS, HIPAA vendor) with 10+ policy docs. Split into dev and held-out. Freeze held-out.

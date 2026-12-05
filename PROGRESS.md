@@ -4,3 +4,5 @@
 - Created `EVIDENCE_BUILD.md`, `TASKS.md`, `PROGRESS.md` from build harness.- 1.1 Dockerfile now binds 0.0.0.0:8080 with healthcheck; docker-compose.yml starts app with persistent named volume. Tests: 321 OK.
 - 1.2 Added .env.example and config_errors()/validate_config(); app exits with a clear error when EP_ADMIN_TOKEN is missing. Tests: 321 OK.
 - 1.3 Secure cookies now follow EP_BASE_URL (https) in addition to X-Forwarded-Proto. Tests: 321 OK.
+- 1.4 Added docs/DEPLOY.md for Docker, Render, Fly.io and VPS deployment plus backup/restore. Tests: 321 OK.
+- 1.5 BLOCKED: Docker unavailable; local /api/health passed and scripts/container_smoke.sh added (see BLOCKED.md).
