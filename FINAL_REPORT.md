@@ -12,7 +12,9 @@
 - Supported questionnaire formats: CSV, XLSX, BIFF XLS, DOCX, text-based PDF.
 - Scanned PDFs are rejected with a clear error (no OCR).
 - Export formats: XLSX (including SpreadsheetML for .xls questionnaires), CSV;
-  PDF/DOCX questionnaires export as XLSX.
+  DOCX questionnaires export back to DOCX preserving original layout (answers
+  appended after each question); PDF questionnaires export as XLSX with a note
+  that in-place form filling is not supported.
 - Google Drive connector (requires a configured OAuth app).
 - Approved-answer memory with policy-hash staleness.
 - TOTP MFA with recovery codes, SCIM, SSO config, audit log export.
@@ -22,7 +24,7 @@
 
 ## What was tested
 
-- `python3 -m unittest discover -s tests`: 321 tests, all passing.
+- `python3 -m unittest discover -s tests`: 323 tests, all passing.
 - Held-out benchmark: 50 cases, 16 auto-correct, 22 good drafts, 0 misses,
   0 unsafe; usable-draft rate 76%; 12 correctly routed to review;
   auto-coverage 32%; false-answer rate 0.0%.
@@ -40,8 +42,13 @@
 - Real customer questionnaires and human answer keys (synthetic benchmark only).
 - At-rest encryption, off-host backups, independent penetration test.
 - Multi-user concurrency and load.
-- DOCX write-back preserving original layout (not implemented; exports XLSX).
-- PDF fillable-field write-back (not implemented; exports XLSX).
+- DOCX write-back preserving original layout (implemented: appends answer paragraphs
+  to a copy of the original .docx; complex nested layouts not filled in place).
+- PDF fillable-field write-back (not implemented; exports a clean XLSX with a UI note).
+- Meta controls (categories, assignment, due dates, published flags) are API-only;
+  no UI controls are wired yet.
+- At-rest encryption is optional and requires the `cryptography` package +
+  `EP_AT_REST_KEY`; otherwise plaintext on disk.
 
 ## Notes
 

@@ -94,6 +94,7 @@ footer{max-width:1180px;margin:0 auto;padding:36px 24px 48px;color:var(--muted);
       <p class="lede">Every draft comes from your own policies, with the supporting sentence attached. Anything the evidence cannot support goes to a named human, not into a confident guess.</p>
       <div class="cta">
         <a class="button" href="/demo">Try the live demo</a>
+        <a class="button" href="/samples.zip" style="background:#fff;color:var(--ink);border:1px solid var(--line)">Download sample questionnaire + policies</a>
         <span class="note">Sample policies. No signup. Nothing saved.</span>
       </div>
       <p class="small-note">The demo runs the real pipeline on synthetic data and resets automatically. Do not upload customer documents.</p>
@@ -188,6 +189,8 @@ th{color:var(--muted);font-weight:650;font-size:10.5px;text-transform:uppercase;
 .item{border:1px solid var(--line);border-radius:11px;padding:14px;margin-bottom:12px;background:#fcfcf9}
 .item q{display:block;font-weight:650;margin-bottom:8px;font-size:14px}
 .item .ans{background:#fff;border-left:2px solid var(--blue);padding:9px 12px;margin:8px 0;white-space:pre-wrap;font-size:13.5px}
+.item blockquote.cite{border-left:2px solid var(--muted);margin:6px 0;padding:6px 10px;font-size:12.5px;color:var(--muted);background:#f7f7f7;white-space:pre-wrap}
+.item blockquote.cite .cite-src{font-style:italic}
 .meta{color:var(--muted);font-size:12px;line-height:1.45}
 .buttons{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .badge{display:inline-block;padding:3px 8px;border-radius:99px;font-size:11px;font-weight:650;background:#eef0e8;color:var(--muted)}
@@ -455,6 +458,12 @@ hr{border:0;border-top:1px solid var(--line)}
     <p class="hint">Public answers for your workspace: <a id="trust-link" target="_blank" rel="noopener">/trust/&lt;workspace&gt;</a></p>
   </section>
 
+  <section id="value-panel" hidden>
+    <h2>Value report</h2>
+    <div id="value-kpis"></div>
+    <p class="hint" id="value-note"></p>
+  </section>
+
   <section id="pol-panel" hidden>
     <h2>Policy documents</h2>
     <ul class="plain" id="policies"></ul>
@@ -519,8 +528,9 @@ hr{border:0;border-top:1px solid var(--line)}
     <h2>Review</h2>
     <p class="meta" id="review-title"></p>
     <p class="meta" id="review-who"></p>
+    <p class="meta" id="review-hint">Keyboard: a = approve, r = reject, e = focus edit (first pending item).</p>
     <div id="items"></div>
-    <div class="buttons"><button id="finalize">Finalize and export</button></div>
+    <div class="buttons"><button id="bulk-approve">Bulk approve high-confidence</button><button id="finalize">Finalize and export</button></div>
   </section>
 </main>
 <script src="/ui.js"></script>
@@ -534,6 +544,7 @@ JS = r"""(function () {
   var currentRun = null;
   var currentFinalized = false;
   var pendingPreview = null;
+  var currentReviewItems = [];
 
   function el(id) { return document.getElementById(id); }
   function canReview() { return me && (me.role === "reviewer" || me.role === "admin"); }
@@ -611,7 +622,7 @@ JS = r"""(function () {
     el("pass").value = "";
     ["team-panel", "account-panel", "pol-panel", "run-panel", "preview-panel", "runs-panel",
      "review-panel", "settings-panel", "connectors-panel", "policy-changes-panel", "sme-panel",
-     "trust-panel", "run-tools-panel", "billing-panel"].forEach(function (id) {
+     "trust-panel", "value-panel", "run-tools-panel", "billing-panel"].forEach(function (id) {
       el(id).hidden = true;
     });
   }
@@ -635,6 +646,8 @@ JS = r"""(function () {
     el("pc-accept").hidden = !canReview();
     el("sme-panel").hidden = !canReview();
     el("trust-panel").hidden = false;
+    el("value-panel").hidden = false;
+    loadValue();
     el("pol-panel").hidden = false;
     el("run-panel").hidden = !canReview();
     el("runs-panel").hidden = false;
@@ -725,6 +738,7 @@ JS = r"""(function () {
       if (isAdmin()) { loadTeam(); loadSettings(); }
       loadPolicyChanges();
       loadTrust();
+      loadValue();
       if (currentRun) { openRun(currentRun); }
     }).catch(function (err) {
       if (err.status === 401) { signedOut(); }
@@ -1090,8 +1104,14 @@ JS = r"""(function () {
       var dl = document.createElement("button");
       dl.textContent = "Download answers";
       dl.className = "small ghost";
-      dl.onclick = function () { download(res.download, "answers-" + res.run_id.slice(0, 8) + ".xlsx"); };
+      var ext = (res.download || "").split(".").pop() || "xlsx";
+      dl.onclick = function () { download(res.download, "answers-" + res.run_id.slice(0, 8) + "." + ext); };
       box.appendChild(dl);
+      if (res.note) {
+        var n = document.createElement("div");
+        n.className = "note"; n.textContent = res.note;
+        box.appendChild(n);
+      }
       if (res.needs_review) {
         var rv = document.createElement("button");
         rv.textContent = "Review flagged answers";
@@ -1119,6 +1139,18 @@ JS = r"""(function () {
                        ((it.sources && it.sources.length) ? it.sources.join(", ") : "none") +
                        " - status: " + it.status + (it.reviewer ? " by " + it.reviewer : "");
     box.appendChild(meta);
+    if (it.cited_passage) {
+      var cite = document.createElement("blockquote");
+      cite.className = "cite";
+      cite.textContent = it.cited_passage;
+      if (it.cited_source) {
+        var citeSrc = document.createElement("span");
+        citeSrc.className = "cite-src";
+        citeSrc.textContent = " — " + it.cited_source;
+        cite.appendChild(citeSrc);
+      }
+      box.appendChild(cite);
+    }
     if (it.agent) {
       var agentMeta = document.createElement("div");
       agentMeta.className = "meta";
@@ -1164,6 +1196,8 @@ JS = r"""(function () {
         ? "Decisions are recorded as " + me.name + " (" + me.role + ")."
         : "Your role (" + (me ? me.role : "none") + ") can read this run but not decide.";
       el("finalize").hidden = !!data.finalized || !canReview();
+      var bulkBtn = el("bulk-approve");
+      if (bulkBtn) { bulkBtn.hidden = !!data.finalized || !canReview(); }
       var box = el("items");
       box.textContent = "";
       if (!data.items.length) {
@@ -1172,6 +1206,7 @@ JS = r"""(function () {
         p.textContent = "Nothing flagged for review.";
         box.appendChild(p);
       }
+      currentReviewItems = data.items || [];
       data.items.forEach(function (it) { box.appendChild(itemNode(it, !!data.finalized)); });
       el("review-panel").scrollIntoView({ behavior: "smooth", block: "start" });
     }).catch(showErr);
@@ -1549,12 +1584,24 @@ JS = r"""(function () {
     }).catch(showErr);
   }
 
-  function loadTrust() {
-    if (!me) { return; }
-    var link = el("trust-link");
-    link.href = "/trust/" + encodeURIComponent(me.workspace);
-    link.textContent = "/trust/" + me.workspace;
-  }
+     function loadTrust() {
+     if (!me) { return; }
+     var link = el("trust-link");
+     link.href = "/trust/" + encodeURIComponent(me.workspace);
+     link.textContent = "/trust/" + me.workspace;
+   }
+
+   function loadValue() {
+     api("/api/value-report").then(function (d) {
+       var ks = [["Runs", d.runs], ["Questions", d.questions], ["Auto-answered", d.auto_answered],
+                 ["Reviewed", d.reviewed], ["Finalized runs", d.finalized_runs],
+                 ["Est. hours saved", d.estimated_hours_saved]];
+       el("value-kpis").innerHTML = ks.map(function (k) {
+         return "<div style=\"display:inline-block;margin:8px 14px 8px 0;padding:10px 14px;border:1px solid var(--line);border-radius:6px;min-width:90px\"><span style=\"display:block;font-size:12px;color:#666\">" + k[0] + "</span><b style=\"font-size:20px\">" + k[1] + "</b></div>";
+       }).join("");
+       el("value-note").textContent = d.estimate_note;
+     }).catch(function () {});
+   }
 
   function loadSme() {
     var rid = (el("sme-run").value || "").trim();
@@ -1638,6 +1685,40 @@ JS = r"""(function () {
     el("finalize").addEventListener("click", function () {
       if (currentRun) { finalizeRun(currentRun); }
     });
+    el("bulk-approve").addEventListener("click", function () {
+      if (!currentRun || !canReview()) { return; }
+      api("/api/runs/" + currentRun + "/review/bulk-approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ min_confidence: 0.8 })
+      }).then(function (res) {
+        show("Bulk approved " + res.approved_count + " item(s)" +
+             (res.skipped ? " (" + res.skipped + " below threshold skipped)." : "."), "ok");
+        return load();
+      }).catch(showErr);
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (!currentRun || currentFinalized || !canReview()) { return; }
+      var tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : "";
+      if (tag === "input" || tag === "textarea" || tag === "select") { return; }
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) { return; }
+      var firstPending = null;
+      for (var i = 0; i < currentReviewItems.length; i++) {
+        if (currentReviewItems[i].status === "pending") { firstPending = currentReviewItems[i]; break; }
+      }
+      if (!firstPending) { return; }
+      if (ev.key === "a") {
+        ev.preventDefault();
+        decide(firstPending.review_id, "approve", null);
+      } else if (ev.key === "r") {
+        ev.preventDefault();
+        decide(firstPending.review_id, "reject", null);
+      } else if (ev.key === "e") {
+        ev.preventDefault();
+        var ta = document.querySelector("#items textarea");
+        if (ta) { ta.focus(); }
+      }
+    });
     el("runs").addEventListener("click", function (ev) {
       var b = ev.target.closest("button");
       if (!b) { return; }
@@ -1653,10 +1734,14 @@ JS = r"""(function () {
   arrangeSections();
   wire();
   try { localStorage.removeItem("ep_token"); } catch (e) { /* ignore */ }
-  api("/api/me").then(function (res) {
+      api("/api/me").then(function (res) {
     if (!res.user) { signedOut(); return null; }
     signedIn(res.user);
-    return load().then(function () { return loadDrive(); }).then(driveReturn);
+    var params = new URLSearchParams(window.location.search || "");
+    var runParam = params.get("run");
+    return load().then(function () { return loadDrive(); }).then(driveReturn).then(function () {
+      if (runParam) { try { openRun(runParam); } catch (e) {} }
+    });
   }).catch(function () { signedOut(); });
 }());
 """

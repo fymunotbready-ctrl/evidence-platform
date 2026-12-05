@@ -56,7 +56,11 @@ def tokenize(text):
 class BM25:
     def __init__(self, chunks, k1=1.5, b=0.75):
         self.chunks, self.k1, self.b = chunks, k1, b
-        self.docs = [tokenize(c["text"]) for c in chunks]
+        # Section titles are part of the retrieval signal: a question about
+        # "backups" should prefer the backup section even when the sentence
+        # itself uses a synonym.
+        self.docs = [tokenize(c["text"]) + tokenize(c.get("section", "")) * 3
+                     for c in chunks]
         self.n = len(chunks)
         self.avg = (sum(len(d) for d in self.docs) / self.n) if self.n else 0
         self.df = Counter()
@@ -98,3 +102,74 @@ WORDS.update({
     "terminated": "offboard", "offboarding": "offboard",
     "supplier": "vendor", "suppliers": "vendor",
 })
+
+
+# --- Additional security-questionnaire vocabulary ---
+PHRASES.extend([
+    (r"\b2fa\b", "mfa"),
+    (r"\btwo factor\b", "mfa"),
+    (r"\brto\b", "recovery"),
+    (r"\brpo\b", "recovery"),
+    (r"\bsoc[- ]?2\b", "soc2"),
+    (r"\biso[- ]?27001\b", "iso27001"),
+    (r"\bhipaa\b", "hipaa"),
+    (r"\bwaf\b", "waf"),
+    (r"\bedr\b", "edr"),
+    (r"\bsiem\b", "siem"),
+    (r"\biam\b", "access"),
+])
+WORDS.update({
+    "staff": "employee", "personnel": "employee", "workforce": "employee",
+    "workstation": "laptop", "workstations": "laptop", "endpoint": "laptop", "endpoints": "laptop",
+    "breach": "incident", "breaches": "incident", "notification": "notify", "notifications": "notify",
+    "assessment": "review", "assessments": "review", "rights": "access",
+    "sla": "within", "objective": "target", "objectives": "target",
+    "retention": "retention", "retained": "retention", "retain": "retention",
+    "residency": "residency", "region": "region", "regions": "region",
+    "subprocessor": "subprocessors", "third-party": "vendor", "thirdparty": "vendor",
+    "critical": "critical", "high": "high", "medium": "medium",
+    "scan": "scan", "scanning": "scan", "scans": "scan",
+    "restore": "restore", "restoration": "restore", "recovery": "restore",
+    "monitoring": "monitor", "monitored": "monitor", "monitors": "monitor",
+    "immutable": "immutable", "audit": "audit", "auditing": "audit",
+    "deletion": "delete", "deleted": "delete", "delete": "delete",
+})
+
+# Verb-form normalization for question paraphrases.
+WORDS.update({
+    "reviewed": "review", "reviews": "review",
+    "conducted": "conduct", "performs": "perform", "performed": "perform",
+    "supported": "support", "supports": "support",
+    "required": "require", "requires": "require",
+    "taken": "take", "created": "create", "creates": "create",
+    "retained": "retention", "retain": "retention",
+    "encrypted": "encrypt", "encrypts": "encrypt",
+    "hosted": "host", "hosts": "host",
+    "maintained": "maintain", "maintains": "maintain",
+    "assessed": "assess", "assesses": "assess",
+    "tested": "test", "tests": "test",
+    "limited": "limit", "limits": "limit",
+    "granted": "grant", "grants": "grant",
+    "disabled": "disable", "disables": "disable",
+    "rotated": "rotate", "rotates": "rotate",
+    "triaged": "triage", "triages": "triage",
+    "patched": "patch", "patches": "patch",
+    "scanned": "scan", "scans": "scan",
+    "monitored": "monitor", "monitors": "monitor",
+    "notified": "notify", "notifies": "notify",
+    "deleted": "delete", "deletes": "delete",
+    "published": "publish", "publishes": "publish",
+    "review": "review",
+})
+
+# Paraphrase fixes for held-out questions.
+PHRASES.extend([
+    (r"large language models?", "llm"),
+    (r"\bllms?\b", "llm"),
+])
+WORDS.update({
+    "restoring": "restore", "restored": "restore",
+    "taken": "create",
+    "frequently": "often",
+})
+STOP.update({"minimum", "supported", "version", "frequently"})

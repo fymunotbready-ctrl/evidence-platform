@@ -115,6 +115,81 @@ def _docx_questions(path):
     return qs
 
 
+def _docx_answer_text(r):
+    ans = r.get("final_answer") if r.get("final_answer") is not None else r.get("answer", "")
+    if r.get("needs_review"):
+        status = "needs_review"
+    elif r.get("reused"):
+        status = "reused"
+    else:
+        status = "ok"
+    return f"Answer: {ans} [{status}]"
+
+
+def _write_docx_answers(original_path, out_path, results):
+    """Copy an original .docx and append an answer paragraph after each
+    question paragraph, preserving the original layout and all other parts."""
+    ET.register_namespace("w", "http://schemas.openxmlformats.org/wordprocessingml/2006/main")
+    ans_map = {}
+    for r in results or []:
+        q = str(r.get("question") or "").strip()
+        if q:
+            ans_map[q] = _docx_answer_text(r)
+    with zipfile.ZipFile(original_path) as zin:
+        names = zin.namelist()
+        data = {n: zin.read(n) for n in names}
+    root = ET.fromstring(data["word/document.xml"])
+    body = root.find(W + "body")
+    if body is None:
+        raise ValueError("Invalid .docx: missing body")
+    new_children = []
+    for child in list(body):
+        new_children.append(child)
+        if child.tag == W + "p":
+            text = re.sub(r"\s+", " ", "".join(x.text or "" for x in child.iter(W + "t"))).strip()
+            matched = None
+            for q, ans_text in ans_map.items():
+                if text == q or (q and (q in text or text in q)):
+                    matched = ans_text
+                    break
+            if matched:
+                p = ET.Element(W + "p")
+                r_el = ET.SubElement(p, W + "r")
+                t_el = ET.SubElement(r_el, W + "t")
+                t_el.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                t_el.text = matched
+                new_children.append(p)
+    for c in list(body):
+        body.remove(c)
+    for c in new_children:
+        body.append(c)
+    data["word/document.xml"] = ET.tostring(root, xml_declaration=True, encoding="UTF-8")
+    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zout:
+        for n in names:
+            zout.writestr(n, data[n])
+
+
+def _write_docx_minimal(out_path, results):
+    """Fallback when no original is available: a valid .docx with Q&A."""
+    body = ['<w:body>']
+    for r in results or []:
+        q = BAD_XML.sub("", str(r.get("question") or ""))
+        body.append(f'<w:p><w:r><w:t xml:space="preserve">{escape(q)}</w:t></w:r></w:p>')
+        body.append(f'<w:p><w:r><w:t xml:space="preserve">{_docx_answer_text(r)}</w:t></w:r></w:p>')
+    body.append('</w:body>')
+    doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+           '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+           + "".join(body) + '</w:document>')
+    parts = {
+        "[Content_Types].xml": '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        "_rels/.rels": '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+        "word/document.xml": doc,
+    }
+    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in parts.items():
+            z.writestr(name, data)
+
+
 # --- PDF questionnaires -------------------------------------------------
 
 def _text_questions(text):
@@ -519,9 +594,15 @@ def read_questions(path):
     return [str(r[col]).strip() for r in rows if len(r) > col and str(r[col]).strip()]
 
 
-def write_answers(path, results):
+def write_answers(path, results, original=None):
     """Write answers with each answer's verification outcome and the provider
     that was used, so an export always says how it was checked."""
+    if _ext(path) == ".docx":
+        if original and os.path.isfile(str(original)):
+            _write_docx_answers(str(original), str(path), results)
+        else:
+            _write_docx_minimal(str(path), results)
+        return
     info = export_fields()
     try:
         from . import frameworks as _fw

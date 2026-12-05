@@ -125,6 +125,30 @@ class FormatTests(unittest.TestCase):
         self.assertEqual([f[3] for f in final], ["auto", "edited"])
         self.assertEqual(read_questions(self.p("fin.xlsx")), ["Do you encrypt data?", "Pen test frequency?"])
 
+    def test_docx_write_back_roundtrip(self):
+        with zipfile.ZipFile(self.p("q.docx"), "w") as z:
+            z.writestr("word/document.xml", DOCX)
+        res = [{"question": "Do you require MFA for all staff?", "answer": "Yes.",
+                "confidence": 0.9, "citations": [{"chunk_id": "p.md#1"}],
+                "needs_review": False}]
+        write_answers(self.p("out.docx"), res, original=self.p("q.docx"))
+        self.assertEqual(read_questions(self.p("out.docx")),
+                         ["1. Do you encrypt data at rest", "Do you require MFA for all staff?"])
+        with zipfile.ZipFile(self.p("out.docx")) as z:
+            xml = z.read("word/document.xml").decode()
+        self.assertIn("Yes.", xml)
+        # original parts preserved
+        with zipfile.ZipFile(self.p("out.docx")) as z:
+            self.assertIn("word/document.xml", z.namelist())
+
+    def test_docx_write_back_minimal(self):
+        res = [{"question": "Q?", "answer": "A.", "confidence": 0.5,
+                "citations": [], "needs_review": True}]
+        write_answers(self.p("m.docx"), res)
+        with zipfile.ZipFile(self.p("m.docx")) as z:
+            xml = z.read("word/document.xml").decode()
+        self.assertIn("A.", xml)
+
     def test_bad_inputs_are_clean_errors(self):
         open(self.p("bad.xlsx"), "w").write("not a zip")
         with self.assertRaises(ValueError):

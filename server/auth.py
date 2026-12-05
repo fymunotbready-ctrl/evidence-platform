@@ -210,10 +210,12 @@ def get_user(data_root, workspace, username):
     return {"username": username, "name": u.get("name", username),
             "role": u.get("role", "viewer"), "email": u.get("email"),
             "mfa_enabled": bool(u.get("mfa_enabled")),
+            "mfa_exempt": bool(u.get("mfa_exempt")),
             "disabled": bool(u.get("disabled")), "id": u.get("id")}
 
 
-def create_user(data_root, workspace, username, role, name=None, password=None, email=None):
+def create_user(data_root, workspace, username, role, name=None, password=None, email=None,
+                mfa_exempt=False):
     username = (username or "").strip().lower()
     if not USER_RE.match(username):
         raise ValueError("username must be 2-32 characters: a-z, 0-9, dot, dash, underscore")
@@ -235,6 +237,7 @@ def create_user(data_root, workspace, username, role, name=None, password=None, 
                            "mfa_secret": None, "mfa_enabled": False,
                            "mfa_pending_secret": None,
                            "mfa_recovery_code_hashes": [],
+                           "mfa_exempt": bool(mfa_exempt),
                            "disabled": False, "created": int(time.time())}
         os.makedirs(os.path.dirname(path), exist_ok=True)
         _write_private(path, users)
@@ -276,6 +279,17 @@ def set_role(data_root, workspace, username, role):
         users[username]["role"] = role
         _write_private(path, users)
     return role
+
+
+def set_mfa_exempt(data_root, workspace, username, exempt=True):
+    path = users_path(data_root, workspace)
+    with LOCK:
+        users = _read_json(path, {})
+        if username not in users:
+            raise KeyError(username)
+        users[username]["mfa_exempt"] = bool(exempt)
+        _write_private(path, users)
+    return bool(exempt)
 
 
 def count_admins(data_root, workspace):
@@ -506,8 +520,10 @@ def mfa_enforcement():
     return "required"
 
 
-def requires_mfa(role):
+def requires_mfa(role, user=None):
     """Whether this role must already be enrolled before privileged actions."""
+    if user is not None and (isinstance(user, dict) and user.get("mfa_exempt")):
+        return False
     return role in PRIVILEGED_ROLES and mfa_enforcement() == "required"
 
 

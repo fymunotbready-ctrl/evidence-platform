@@ -177,18 +177,52 @@ def read_pdf(path):
 def load_file(path):
     p = Path(path)
     suf = p.suffix.lower()
+    # Optional at-rest decryption (no-op when unencrypted or no key/lib).
+    try:
+        from core import atrest as _atrest
+        raw = p.read_bytes()
+        dec = _atrest.decrypt(raw)
+        encrypted = (dec is not raw) and _atrest.is_encrypted(raw)
+    except Exception:
+        raw = None
+        dec = None
+        encrypted = False
+    if encrypted and suf in (".docx", ".pdf"):
+        import tempfile, os as _os
+        fd, tmp = tempfile.mkstemp(suffix=suf)
+        try:
+            with _os.fdopen(fd, "wb") as fh:
+                fh.write(dec)
+            p = Path(tmp)
+            raw = None
+        except Exception:
+            pass
     if suf in (".txt", ".md"):
-        text = p.read_text(encoding="utf-8", errors="replace")
+        if encrypted and dec is not None:
+            text = dec.decode("utf-8", errors="replace")
+        else:
+            text = p.read_text(encoding="utf-8", errors="replace")
     elif suf == ".csv":
-        with p.open(newline="", encoding="utf-8", errors="replace") as f:
-            text = "\n\n".join(" | ".join(r) for r in csv.reader(f) if any(c.strip() for c in r))
+        if encrypted and dec is not None:
+            import io
+            text = "\n\n".join(" | ".join(r) for r in csv.reader(
+                io.StringIO(dec.decode("utf-8", errors="replace"))) if any(c.strip() for c in r))
+        else:
+            with p.open(newline="", encoding="utf-8", errors="replace") as f:
+                text = "\n\n".join(" | ".join(r) for r in csv.reader(f) if any(c.strip() for c in r))
     elif suf == ".docx":
         text = read_docx(p)
     elif suf == ".pdf":
         text = read_pdf(p)
     else:
         raise ValueError(f"Unsupported file type: {suf} (supported: .txt .md .csv .docx .pdf)")
-    return chunk_text(text, p.name)
+    # cleanup temp
+    try:
+        if encrypted and suf in (".docx", ".pdf") and str(p).startswith(tempfile.gettempdir() if 'tempfile' in globals() else __import__('tempfile').gettempdir()):
+            os.remove(p)
+    except Exception:
+        pass
+    return chunk_text(text, os.path.basename(str(path)))
 
 
 def load_dir(directory):

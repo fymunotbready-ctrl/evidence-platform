@@ -7,8 +7,10 @@ Every request is authenticated as a named user of one workspace. A session
 recorded against that identity, so a reviewer cannot type someone else's name.
 """
 import hashlib
+import io
 import json
 import os
+import zipfile
 import re
 import secrets
 import shutil
@@ -433,6 +435,12 @@ class Handler(BaseHTTPRequestHandler):
                 user = auth.resolve_session(root(), tok)
         if user is None:
             token = self._cookie_token()
+            if not token:
+                try:
+                    q = parse_qs(urlparse(self.path).query)
+                    token = (q.get("token") or [None])[0]
+                except Exception:
+                    token = None
             if token:
                 user = auth.resolve_session(root(), token)
                 self._via_cookie = True
@@ -452,7 +460,7 @@ class Handler(BaseHTTPRequestHandler):
         if not auth.at_least(user["role"], role):
             self._send(403, {"error": "Your role (%s) cannot do that" % user["role"]})
             return None
-        if auth.requires_mfa(user["role"]) and not auth.mfa_enrolled(
+        if auth.requires_mfa(user["role"], user) and not auth.mfa_enrolled(
                 root(), user["workspace"], user["username"]):
             self._send(403, {"error": "MFA enrollment is required for this role",
                              "mfa_required": True, "mfa_setup": "/api/mfa/setup",
@@ -549,10 +557,22 @@ class Handler(BaseHTTPRequestHandler):
     def _do_GET(self):
         if self.path.startswith("/trust/") or self.path.startswith("/api/trust/"):
             return self._trust(self.path)
+        if self.path.startswith("/api/published/"):
+            ws = self.path[len("/api/published/"):].split("?")[0].strip("/")
+            if TENANT_RE.match(ws):
+                return self._published_list(ws)
+        _vr = self.path.split("?", 1)[0]
+        for _prefix in ("/value/", "/value-report/", "/report/"):
+            if _vr.startswith(_prefix):
+                ws = _vr[len(_prefix):].strip("/")
+                if TENANT_RE.match(ws):
+                    return self._value_page(ws)
 
         route = self.path.split("?", 1)[0]
         if route == "/demo":
             return self._demo_start()
+        if route == "/samples.zip":
+            return self._samples_zip()
         if route == "/app":
             return self._send(200, raw=ui.PAGE.encode(), ctype="text/html; charset=utf-8",
                               headers={"Content-Security-Policy": ui.CSP})
@@ -670,13 +690,18 @@ class Handler(BaseHTTPRequestHandler):
             if not auth.at_least(user["role"], "admin"):
                 return self._send(403, {"error": "Admins only"})
             return self._metrics(t)
+        if self.path.split("?", 1)[0] in ("/api/value", "/api/value-report", "/api/value_report", "/api/report"):
+            return self._value_report(t)
         if self.path == "/api/audit":
             if not auth.at_least(user["role"], "admin"):
                 return self._send(403, {"error": "Admins only"})
             return self._audit_export(t)
-        rv = re.fullmatch(r"/api/runs/([0-9a-f]{32})/review", self.path)
+        rv = re.fullmatch(r"/api/runs/([0-9a-f]{32})/review", self.path.split("?", 1)[0])
         if rv:
             return self._review_list(t, rv.group(1))
+        rm = re.fullmatch(r"/api/runs/([0-9a-f]{32})/meta", self.path.split("?", 1)[0])
+        if rm:
+            return self._run_meta_get(t, rm.group(1))
         sn = re.fullmatch(r"/api/runs/([0-9a-f]{32})/snapshot", self.path)
         if sn:
             return self._run_snapshot(t, sn.group(1))
@@ -709,6 +734,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._login()
             if self.path == "/api/workspaces":
                 return self._create_workspace()
+            if self.path == "/api/access-request":
+                return self._access_request()
+            if self.path.split("?", 1)[0] == "/api/concierge/run":
+                return self._concierge_run()
             if self.path == "/api/signup":
                 return self._signup()
             if self.path in ("/api/password-reset/request", "/api/auth/password-reset/request"):
@@ -823,6 +852,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._need("reviewer"):
                     return
                 return self._finalize(t, fz.group(1), user)
+            ba = re.fullmatch(r"/api/runs/([0-9a-f]{32})/review/bulk-approve", self.path.split("?", 1)[0])
+            if ba:
+                if not self._need("reviewer"):
+                    return
+                return self._review_bulk_approve(t, ba.group(1), user)
+            mm = re.fullmatch(r"/api/runs/([0-9a-f]{32})/meta", self.path.split("?", 1)[0])
+            if mm:
+                if not self._need("reviewer"):
+                    return
+                return self._run_meta_set(t, mm.group(1), user)
             rv = re.fullmatch(r"/api/review/([0-9a-f]{8})", self.path)
             if rv:
                 if not self._need("reviewer"):
@@ -966,6 +1005,26 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(303, raw=b"", ctype="text/plain; charset=utf-8", headers={
             "Location": "/app",
             "Set-Cookie": self._cookie(token, ttl_hours * 3600)})
+
+    def _samples_zip(self):
+        """Serve a zip of the bundled sample questionnaire + sample policies."""
+        samples_dir = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "samples")
+        if not os.path.isdir(samples_dir):
+            return self._send(404, {"error": "Samples not available"})
+        buf = io.BytesIO()
+        names = ["security_policy.md", "questionnaire.csv", "my_questionnaire.csv"]
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name in names:
+                p = os.path.join(samples_dir, name)
+                if os.path.isfile(p):
+                    zf.write(p, arcname=name)
+        data = buf.getvalue()
+        if not data:
+            return self._send(404, {"error": "Samples not available"})
+        return self._send(200, raw=data, ctype="application/zip",
+                          headers={"Content-Disposition":
+                                   'attachment; filename="evidence-samples.zip"'})
 
     def _login(self):
         if (self.headers.get("Origin")
@@ -2080,8 +2139,13 @@ class Handler(BaseHTTPRequestHandler):
             d = tenant_dir(t, "policies")
             os.makedirs(d, exist_ok=True)
             for f in policies:
+                try:
+                    import core.atrest as _atrest
+                    _data = _atrest.encrypt(f["data"])
+                except Exception:
+                    _data = f["data"]
                 with open(os.path.join(d, safe_name(f["name"])), "wb") as fh:
-                    fh.write(f["data"])
+                    fh.write(_data)
             out["saved"] = [safe_name(f["name"]) for f in policies]
         if questionnaires:
             f = questionnaires[0]
@@ -2211,6 +2275,11 @@ class Handler(BaseHTTPRequestHandler):
             if not name or os.path.splitext(name)[1].lower() not in SUPPORTED:
                 raise ValueError(f"Unsupported policy file: {name}")
         for name, data in files:
+            try:
+                import core.atrest as _atrest
+                data = _atrest.encrypt(data)
+            except Exception:
+                pass
             with open(os.path.join(d, name), "wb") as f:
                 f.write(data)
         try:
@@ -2279,6 +2348,89 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"run_id": run_id, "as_of": time.time(),
                                 "finalized": finalized, "results": results})
 
+    def _run_meta_path(self, t, run_id):
+        return tenant_dir(t, "runs", run_id, "meta.json")
+
+    def _run_meta_load(self, t, run_id):
+        p = self._run_meta_path(t, run_id)
+        if not os.path.isfile(p):
+            return {}
+        try:
+            with open(p) as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (ValueError, OSError):
+            return {}
+
+    def _run_meta_get(self, t, run_id):
+        rp = tenant_dir(t, "runs", run_id, "results.json")
+        if not os.path.isfile(rp):
+            return self._send(404, {"error": "Not found"})
+        return self._send(200, {"run_id": run_id, "meta": self._run_meta_load(t, run_id)})
+
+    def _run_meta_set(self, t, run_id, user):
+        rp = tenant_dir(t, "runs", run_id, "results.json")
+        if not os.path.isfile(rp):
+            return self._send(404, {"error": "Not found"})
+        body = json.loads(self._body() or b"{}")
+        if not isinstance(body, dict):
+            raise ValueError("Body must be a JSON object")
+        meta = self._run_meta_load(t, run_id)
+        if "due_date" in body:
+            meta["due_date"] = body.get("due_date")
+        if isinstance(body.get("categories"), dict):
+            meta.setdefault("categories", {}).update(body["categories"])
+        if isinstance(body.get("assignments"), dict):
+            meta.setdefault("assignments", {}).update(body["assignments"])
+        if isinstance(body.get("published"), list):
+            meta["published"] = body["published"]
+        with open(self._run_meta_path(t, run_id), "w") as f:
+            json.dump(meta, f, sort_keys=True)
+        self._audit(user, "run.meta", {"run_id": run_id})
+        return self._send(200, {"run_id": run_id, "meta": meta})
+
+    def _published_list(self, ws):
+        out = []
+        rd = tenant_dir(ws, "runs")
+        if os.path.isdir(rd):
+            for rid in os.listdir(rd):
+                rp = os.path.join(rd, rid, "results.json")
+                if not os.path.isfile(rp):
+                    continue
+                meta = self._run_meta_load(ws, rid)
+                published = set(meta.get("published") or [])
+                if not published:
+                    continue
+                try:
+                    with open(rp) as f:
+                        results = json.load(f)
+                except (ValueError, OSError):
+                    continue
+                for r in results:
+                    if r.get("review_id") in published and r.get("needs_review"):
+                        out.append({"run_id": rid, "question": r.get("question"),
+                                    "answer": r.get("final_answer") or r.get("answer"),
+                                    "source": (r.get("citations") or [{}])[0].get("source")})
+        return self._send(200, {"workspace": ws, "published": out})
+
+    def _access_request(self):
+        body = json.loads(self._body() or b"{}")
+        if not isinstance(body, dict):
+            return self._send(400, {"error": "Invalid body"})
+        ws = str(body.get("workspace") or "").strip().lower()
+        email = str(body.get("email") or "").strip()
+        if not ws or not email:
+            return self._send(400, {"error": "workspace and email required"})
+        import os as _os
+        base = os.path.join(root(), "access_requests")
+        _os.makedirs(base, exist_ok=True)
+        path = os.path.join(base, ws + ".jsonl")
+        with open(path, "a") as f:
+            f.write(json.dumps({"workspace": ws, "email": email,
+                                "doc": body.get("doc"), "ts": time.time()}) + "\n")
+        return self._send(200, {"ok": True,
+                                "note": "Request recorded; no automated NDA or legal review is performed."})
+
     def _review_list(self, t, run_id):
         p = tenant_dir(t, "runs", run_id, "results.json")
         if not os.path.isfile(p):
@@ -2286,25 +2438,41 @@ class Handler(BaseHTTPRequestHandler):
         with open(p) as f:
             results = json.load(f)
         state = {i["id"]: i for i in _engine(t).queue.all()}
+        meta = self._run_meta_load(t, run_id)
+        due = meta.get("due_date")
+        overdue = False
+        if due:
+            try:
+                overdue = (not os.path.isfile(tenant_dir(t, "runs", run_id, "final.xlsx"))
+                           and time.time() > float(due))
+            except (ValueError, TypeError):
+                overdue = False
         out = []
         for r in results:
             rid = r.get("review_id")
             if not r.get("needs_review") or not rid:
                 continue
             q = state.get(rid, {})
+            cites = r.get("citations") or []
+            first = cites[0] if cites else {}
             out.append({"review_id": rid, "question": r.get("question"),
                         "suggested_answer": r.get("answer"),
                         "confidence": r.get("confidence"),
-                        "sources": [c.get("chunk_id") for c in r.get("citations", [])],
+                        "sources": [c.get("chunk_id") for c in cites],
+                        "cited_source": first.get("source"),
+                        "cited_passage": first.get("passage"),
                         "agent": r.get("agent"),
                         "automation": r.get("automation"),
                         "status": q.get("status", "pending"),
                         "reviewer": q.get("reviewer"),
-                        "final_answer": q.get("final_answer")})
+                        "final_answer": q.get("final_answer"),
+                        "category": (meta.get("categories") or {}).get(rid),
+                        "assignee": (meta.get("assignments") or {}).get(rid),
+                        "published": rid in set(meta.get("published") or [])})
         pending = sum(1 for i in out if i["status"] == "pending")
         finalized = os.path.isfile(tenant_dir(t, "runs", run_id, "final.xlsx"))
         return self._send(200, {"run_id": run_id, "items": out, "pending": pending,
-                                "finalized": finalized})
+                                "finalized": finalized, "due_date": due, "overdue": overdue})
 
     def _review_decide(self, t, item_id, user):
         rd = tenant_dir(t, "runs")
@@ -2351,6 +2519,51 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"review_id": item_id, "status": item["status"],
                                 "reviewer": reviewer,
                                 "final_answer": item["final_answer"]})
+
+    def _review_bulk_approve(self, t, run_id, user):
+        rp = tenant_dir(t, "runs", run_id, "results.json")
+        if not os.path.isfile(rp):
+            return self._send(404, {"error": "Not found"})
+        try:
+            body = json.loads(self._body() or b"{}")
+        except ValueError:
+            raise ValueError("Body must be JSON")
+        if not isinstance(body, dict):
+            raise ValueError("Body must be a JSON object")
+        try:
+            threshold = float(body.get("min_confidence", 0.8))
+        except (TypeError, ValueError):
+            raise ValueError("min_confidence must be a number")
+        threshold = max(0.0, min(1.0, threshold))
+        with open(rp) as f:
+            results = json.load(f)
+        review_ids = {r.get("review_id") for r in results if r.get("review_id")}
+        eng = _engine(t)
+        approved = []
+        skipped = 0
+        with _tlock(t):
+            for item in eng.queue.all():
+                if item["id"] not in review_ids or item.get("status") != "pending":
+                    continue
+                try:
+                    c = float(item.get("confidence"))
+                except (TypeError, ValueError):
+                    c = 0.0
+                if c < threshold:
+                    skipped += 1
+                    continue
+                try:
+                    it = eng.queue.decide(item["id"], "approved", user["name"],
+                                          required=self._required_approvals(t))
+                except KeyError:
+                    continue
+                eng.audit.append(user["user_id"], "review_approved",
+                                 {"review_id": item["id"], "reviewer": user["name"],
+                                  "username": user["username"], "bulk": True})
+                approved.append(item["id"])
+        return self._send(200, {"run_id": run_id, "approved": approved,
+                                "approved_count": len(approved), "skipped": skipped,
+                                "min_confidence": threshold})
 
     def _finalize(self, t, run_id, user):
         rd = tenant_dir(t, "runs", run_id)
@@ -2409,6 +2622,47 @@ class Handler(BaseHTTPRequestHandler):
             "process": counters,
             "workspace": {"name": t, "runs_on_disk": runs, "finalized_runs": finalized,
                           "members": len(auth.list_users(root(), t))},
+        })
+
+    def _value_report(self, t):
+        rd = tenant_dir(t, "runs")
+        runs = 0
+        questions = 0
+        auto = 0
+        reviewed = 0
+        finalized = 0
+        if os.path.isdir(rd):
+            for rid in os.listdir(rd):
+                rp = os.path.join(rd, rid, "results.json")
+                if not os.path.isfile(rp):
+                    continue
+                try:
+                    with open(rp) as f:
+                        results = json.load(f)
+                except (ValueError, OSError):
+                    continue
+                runs += 1
+                if os.path.isfile(os.path.join(rd, rid, "final.xlsx")):
+                    finalized += 1
+                for r in results or []:
+                    questions += 1
+                    if r.get("needs_review"):
+                        reviewed += 1
+                    else:
+                        auto += 1
+        # Estimate: a manual answer takes ~10 minutes; an auto-draft that is
+        # accepted as-is saves most of that, a routed draft still saves review time.
+        estimated_minutes = auto * 9 + reviewed * 4
+        return self._send(200, {
+            "workspace": t,
+            "runs": runs,
+            "finalized_runs": finalized,
+            "questions": questions,
+            "auto_answered": auto,
+            "reviewed": reviewed,
+            "estimated_minutes_saved": estimated_minutes,
+            "estimated_hours_saved": round(estimated_minutes / 60.0, 1),
+            "estimate_note": "Estimate only: assumes ~10 minutes per question answered by hand."
         })
 
     def _audit_export(self, t):
@@ -2504,6 +2758,22 @@ class Handler(BaseHTTPRequestHandler):
                 "<div id=d>Loading...</div><script>fetch('/api/trust/" + ws + "').then(r=>r.json()).then(d=>{"
                 "document.getElementById('d').innerHTML=d.answers.map(a=>'<q>'+a.question+'</q><div class=a>'+a.answer+'</div>').join('');"
                 "});</script></body></html>")
+        return self._send(200, raw=html.encode(), ctype="text/html; charset=utf-8")
+
+    def _value_page(self, ws):
+        html = ("<!doctype html><html><head><meta charset=utf-8><title>Value report - " + ws +
+                "</title><style>body{font:15px system-ui;margin:40px auto;max-width:800px;color:#14171a}"
+                "h1{font-size:22px} .kpi{display:inline-block;margin:12px 18px 12px 0;padding:12px 16px;"
+                "border:1px solid #d9d9d9;border-radius:8px;min-width:120px} .kpi b{display:block;font-size:22px}"
+                ".note{color:#666;font-size:13px;margin-top:16px}</style></head><body>"
+                "<h1>Value report</h1><p>Workspace: " + ws + "</p><div id=d>Loading...</div>"
+                "<script>fetch('/api/value-report').then(r=>r.json()).then(d=>{"
+                "var ks=[['Runs',d.runs],['Questions',d.questions],['Auto-answered',d.auto_answered],"
+                "['Reviewed',d.reviewed],['Finalized runs',d.finalized_runs],['Est. hours saved',d.estimated_hours_saved]]"
+                ".map(function(k){return '<div class=kpi>'+k[0]+'<b>'+k[1]+'</b></div>';}).join('');"
+                "document.getElementById('d').innerHTML=ks+'<p class=note>'+d.estimate_note+'</p>';"
+                "}).catch(function(){document.getElementById('d').textContent='Sign in to view.';});</script>"
+                "</body></html>")
         return self._send(200, raw=html.encode(), ctype="text/html; charset=utf-8")
 
     def _policy_files(self, t):
@@ -2758,6 +3028,10 @@ class Handler(BaseHTTPRequestHandler):
                 data = f.read()
             if "questions" in body:
                 corrected = self._correct_questions(body.get("questions"))
+        result = self._execute_run(t, name, data, ext, corrected, agent)
+        return self._send(200, result)
+
+    def _execute_run(self, t, name, data, ext, corrected, agent=False):
         policies = self._policy_files(t)
         if not policies:
             raise ValueError("Upload policy documents first")
@@ -2768,14 +3042,10 @@ class Handler(BaseHTTPRequestHandler):
             qpath = os.path.join(rd, "input" + ext)
             with open(qpath, "wb") as f:
                 f.write(data)
-            # The source name is kept so the Drive export can be named after the
-            # questionnaire the customer sent instead of a generic file.
             with open(os.path.join(rd, "meta.json"), "w") as f:
                 json.dump({"name": name}, f)
             with _tlock(t):
                 _verify_mod.reset_stats()
-                # Per-workspace LLM config (BYO) is applied via a contextvar, not
-                # by mutating os.environ, so concurrent runs cannot clobber each other.
                 llm_cfg = {}
                 lp = tenant_dir(t, "llm.json")
                 if os.path.isfile(lp):
@@ -2821,6 +3091,9 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception:
                         r["frameworks"] = []
                 write_answers(os.path.join(rd, "answers.xlsx"), results)
+                if ext == ".docx":
+                    write_answers(os.path.join(rd, "answers.docx"), results,
+                                  original=os.path.join(rd, "input" + ext))
             with open(os.path.join(rd, "results.json"), "w") as f:
                 json.dump(results, f, default=str)
             if not self._billing_exempt(t):
@@ -2828,7 +3101,7 @@ class Handler(BaseHTTPRequestHandler):
                 if agent:
                     billing.record(root(), t, "agent_runs", 1)
         except Exception:
-            shutil.rmtree(rd, ignore_errors=True)  # a failed run leaves no partial data behind
+            shutil.rmtree(rd, ignore_errors=True)
             raise
         with LOCK:
             STATS["runs"] += 1
@@ -2846,12 +3119,115 @@ class Handler(BaseHTTPRequestHandler):
                           "pipeline": _agent_mod.PIPELINE,
                           "auto": len(results) - review,
                           "review": review}
-        return self._send(200, {"run_id": run_id, "questions": len(results),
-                                "answered": len(results) - review, "needs_review": review,
-                                "reused": reused,
-                                "mode": "agent" if agent else "standard",
-                                "agent": agent_meta, "verify": v,
-                                "download": f"/api/files/{run_id}/answers.xlsx"})
+        download = (f"/api/files/{run_id}/answers.docx" if ext == ".docx"
+                    else f"/api/files/{run_id}/answers.xlsx")
+        note = ("Answers exported as a clean document; in-place PDF form filling is not supported."
+                if ext == ".pdf" else None)
+        return {"run_id": run_id, "questions": len(results),
+                "answered": len(results) - review, "needs_review": review,
+                "reused": reused,
+                "mode": "agent" if agent else "standard",
+                "agent": agent_meta, "verify": v,
+                "download": download, "note": note}
+
+
+    def _concierge_run(self):
+        # Admin-token gated: run a questionnaire in a customer workspace on its behalf.
+        admin = os.environ.get("EP_ADMIN_TOKEN", "")
+        given = self.headers.get("X-Admin-Token", "")
+        if not admin or not secrets.compare_digest(admin, given):
+            return self._send(403, {"error": "Admin token required"})
+        qs = parse_qs(urlparse(self.path).query)
+        workspace = str((qs.get("workspace") or [""])[0]).strip().lower()
+        if not TENANT_RE.match(workspace):
+            return self._send(400, {"error": "Invalid or missing workspace"})
+        agent = str((qs.get("agent") or [""])[0]).lower() in ("1", "true", "yes", "on")
+        # Ensure the workspace + an owner exist.
+        os.makedirs(tenant_dir(workspace, "policies"), exist_ok=True)
+        billing.ensure(root(), workspace)
+        owner_user = auth.get_user(root(), workspace, "owner")
+        password = None
+        if owner_user is None:
+            try:
+                created, password = auth.create_user(root(), workspace, "owner", "admin",
+                                                    "Workspace owner")
+                owner_user = created
+            except ValueError:
+                owner_user = auth.get_user(root(), workspace, "owner")
+                if owner_user is None:
+                    return self._send(500, {"error": "Could not create workspace owner"})
+                password = auth.reset_password(root(), workspace, "owner")
+        # A concierge review link must not be blocked by MFA, so use a dedicated
+        # reviewer account that is exempt from MFA enrollment.
+        reviewer_user = auth.get_user(root(), workspace, "reviewer")
+        reviewer_password = None
+        if reviewer_user is None:
+            try:
+                created, reviewer_password = auth.create_user(root(), workspace, "reviewer",
+                                                            "reviewer", "Concierge reviewer",
+                                                            mfa_exempt=True)
+                reviewer_user = created
+            except ValueError:
+                reviewer_user = auth.get_user(root(), workspace, "reviewer")
+                if reviewer_user is None:
+                    return self._send(500, {"error": "Could not create reviewer"})
+                # ensure exempt flag is set
+                try:
+                    auth.set_mfa_exempt(root(), workspace, "reviewer", True)
+                except Exception:
+                    pass
+        # Parse the questionnaire file from the request body.
+        ctype = self.headers.get("Content-Type", "") or ""
+        corrected = None
+        if ctype.startswith("multipart/form-data"):
+            files = parse_multipart(ctype, self._body())
+            if len(files) != 1:
+                return self._send(400, {"error": "Upload exactly one questionnaire file"})
+            name, data = files[0]
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in Q_EXT:
+                return self._send(400, {"error": "Questionnaire must be .xlsx, .xls, .docx, .csv or .pdf"})
+        else:
+            try:
+                body = json.loads(self._body() or b"{}")
+            except ValueError:
+                return self._send(400, {"error": "Send a questionnaire file or a preview id"})
+            if not isinstance(body, dict):
+                return self._send(400, {"error": "Invalid body"})
+            meta, path = self._preview_load(workspace, str(body.get("preview_id") or "").strip())
+            name = safe_name(meta.get("name") or ("questionnaire" + str(meta.get("ext") or "")))
+            ext = str(meta.get("ext") or "").lower()
+            if ext not in Q_EXT:
+                return self._send(400, {"error": "Unknown questionnaire format"})
+            with open(path, "rb") as f:
+                data = f.read()
+            if "questions" in body:
+                corrected = self._correct_questions(body.get("questions"))
+        try:
+            result = self._execute_run(workspace, name, data, ext, corrected, agent)
+        except Exception as e:
+            return self._send(400, {"error": str(e)})
+        # Issue a short-lived session for the MFA-exempt reviewer so the link is not blocked.
+        token = None
+        if reviewer_user:
+            ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
+            token = auth.issue_session(root(), {"workspace": workspace,
+                                                "user_id": reviewer_user["id"],
+                                                "username": reviewer_user["username"],
+                                                "name": reviewer_user.get("name") or "Concierge reviewer",
+                                                "role": reviewer_user["role"]}, ttl_hours * 3600)
+        base = (os.environ.get("EP_BASE_URL") or "").rstrip("/")
+        link = base + "/app?run=" + result["run_id"]
+        if token:
+            link += "&token=" + token
+        return self._send(200, {"run_id": result["run_id"],
+                                "workspace": workspace,
+                                "review_user": "reviewer",
+                                "review_password": reviewer_password,
+                                "review_link": link,
+                                "questions": result["questions"],
+                                "needs_review": result["needs_review"],
+                                "download": result["download"]})
 
 
 def _maintenance_once():

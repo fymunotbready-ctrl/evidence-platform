@@ -18,6 +18,24 @@ def is_yes_no(question):
     return bool(words) and words[0] in YES_NO
 
 
+def answer_type(question):
+    """Classify the expected answer form for a question."""
+    q = question.lower().strip()
+    if is_yes_no(question):
+        return "yes_no"
+    if "how often" in q or "how frequently" in q or "how many times" in q:
+        return "frequency"
+    if "how long" in q or "how quickly" in q or "how soon" in q or "how fast" in q:
+        return "duration"
+    if q.startswith("where") or "where is" in q or "where are" in q:
+        return "location"
+    if q.startswith("who"):
+        return "actor"
+    if q.startswith("what"):
+        return "definition"
+    return "open"
+
+
 def compose(question, sentence):
     """Return (answer, needs_human). Never says 'Yes' to negated evidence."""
     s = strip_headings(sentence)
