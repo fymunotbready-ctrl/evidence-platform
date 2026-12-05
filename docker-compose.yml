@@ -1,0 +1,26 @@
+services:
+  app:
+    build: .
+    image: evidence-platform:latest
+    ports:
+      - "${EP_PORT:-8080}:8080"
+    environment:
+      EP_ADMIN_TOKEN: "${EP_ADMIN_TOKEN:?Set EP_ADMIN_TOKEN (at least 16 characters)}"
+      EP_DATA: /data/server
+      EVIDENCE_HOME: /data/engine
+      EP_MEMORY_DIR: /data/memory
+      PORT: "8080"
+      EP_BASE_URL: "${EP_BASE_URL:-}"
+      EP_TRUST_PROXY: "${EP_TRUST_PROXY:-1}"
+    volumes:
+      - evidence_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3).read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  evidence_data:
