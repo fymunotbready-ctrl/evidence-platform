@@ -130,10 +130,14 @@ def summarize(rows):
         if row["outcome"] in c:
             c[row["outcome"]] += 1
     counts = {k: sum(1 for r in rows if r["outcome"] == k)
-              for k in ("auto", "draft", "miss", "unsafe")}
+              for k in ("auto", "draft", "miss", "unsafe", "ok")}
     answered = counts["auto"] + counts["unsafe"]
+    # "useful"/usable-draft rate counts only answers that are actually returned
+    # as drafts (auto or held draft). Items correctly routed to human review are
+    # NOT drafts and are reported separately as "correctly_routed".
     return {"total": total, "counts": counts, "by_category": by_cat,
             "useful": (counts["auto"] + counts["draft"]) / total if total else 0,
+            "correctly_routed": counts.get("ok", 0),
             "auto_coverage": counts["auto"] / total if total else 0,
             "false_answer_rate": counts["unsafe"] / answered if answered else 0}
 
@@ -152,9 +156,9 @@ def print_table(summary, title=None):
     print()
     print("AUTO-CORRECT %d/%d | GOOD DRAFTS %d | MISSES %d | UNSAFE %d"
           % (c["auto"], summary["total"], c["draft"], c["miss"], c["unsafe"]))
-    print("USEFUL = %.0f%% | AUTO-COVERAGE = %.0f%% | FALSE-ANSWER RATE = %.1f%%"
-          % (100 * summary["useful"], 100 * summary["auto_coverage"],
-             100 * summary["false_answer_rate"]))
+    print("USEFUL (usable drafts) = %.0f%% | CORRECTLY ROUTED = %d | AUTO-COVERAGE = %.0f%% | FALSE-ANSWER RATE = %.1f%%"
+          % (100 * summary["useful"], summary.get("correctly_routed", 0),
+             100 * summary["auto_coverage"], 100 * summary["false_answer_rate"]))
 
 
 def compare(standard, agent_summary):
@@ -206,7 +210,8 @@ def write_report(path, summary, rows, agent_summary=None, agent_rows=None, agent
         "| Correct draft, held for review | %d |" % summary["counts"]["draft"],
         "| Wrong draft, held for review | %d |" % summary["counts"]["miss"],
         "| **Unsafe auto-answers** | **%d** |" % summary["counts"]["unsafe"],
-        "| Useful output (auto + good draft) | %.0f%% |" % (100 * summary["useful"]),
+        "| Useful output (usable drafts, auto + good draft) | %.0f%% |" % (100 * summary["useful"]),
+        "| Correctly routed to review | %d |" % summary.get("correctly_routed", 0),
         "| Auto-coverage | %.0f%% |" % (100 * summary["auto_coverage"]),
         "| False-answer rate | %.1f%% |" % (100 * summary["false_answer_rate"]),
         "",

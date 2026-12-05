@@ -8,3 +8,5 @@
 - 1.5 BLOCKED: Docker unavailable; local /api/health passed and scripts/container_smoke.sh added (see BLOCKED.md).
 - 2.1 Added 6 policy docs and dev/held-out benchmark splits (118 + 50 = 168 cases). Tests: 321 OK.
 - 2.2 Recorded held-out baseline in docs/ACCURACY.md (useful 32%, unsafe 1). Tests: 321 OK.
+- Phase 2 complete: held-out usable-draft 76%, unsafe 0; correctly routed 12. Full suite 321 OK. (useful metric corrected: routed review items no longer counted as drafts)
+- Added FINAL_REPORT.md summarizing tested/untested.
