@@ -2,7 +2,7 @@
 
 ## Phase 1: Make it deployable
 - [x] 1.1 Dockerfile + `docker-compose.yml`: one command starts the app, data on a mounted volume
-- [ ] 1.2 All config via env vars; add `.env.example`; fail fast with a clear error on missing required vars
+- [x] 1.2 All config via env vars; add `.env.example`; fail fast with a clear error on missing required vars
 - [ ] 1.3 Secure-cookie flag on when `EP_BASE_URL` is https; test it
 - [ ] 1.4 `docs/DEPLOY.md`: Fly.io, Render and plain-VPS steps; backup + restore steps
 - [ ] 1.5 Health check works inside Docker; test with a container smoke script

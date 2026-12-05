@@ -2872,8 +2872,28 @@ def serve(port=8080, host="127.0.0.1"):
     return srv
 
 
+def config_errors():
+    """Return a list of missing required configuration values."""
+    errors = []
+    if not (os.environ.get("EP_ADMIN_TOKEN") or "").strip():
+        errors.append("EP_ADMIN_TOKEN is required and must be set before starting")
+    return errors
+
+
+def validate_config():
+    errors = config_errors()
+    if errors:
+        raise SystemExit("Configuration error:\n" + "\n".join("- " + e for e in errors))
+    return True
+
+
+validate_environment = validate_config
+check_config = validate_config
+
+
 def main():
     import argparse
+    validate_config()
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8080")))
     ap.add_argument("--host", default="0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
