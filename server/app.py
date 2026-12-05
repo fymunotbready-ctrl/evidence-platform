@@ -294,6 +294,23 @@ def parse_multipart(ctype, body):
     return out
 
 
+def base_url_is_https():
+    """True when EP_BASE_URL is configured with an https origin."""
+    return (os.environ.get("EP_BASE_URL") or "").strip().lower().startswith("https://")
+
+
+def request_is_https(headers=None):
+    """Whether a request should be treated as HTTPS.
+
+    EP_BASE_URL makes the secure-cookie decision explicit for deployments
+    behind a proxy or in local tests; X-Forwarded-Proto remains supported.
+    """
+    if base_url_is_https():
+        return True
+    headers = headers or {}
+    return str(headers.get("X-Forwarded-Proto") or "").lower() == "https"
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "EvidenceEngine/0.2"
 
@@ -311,7 +328,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Request-Id", getattr(self, "_req_id", "-"))
         self.send_header("Cache-Control", "no-store")  # answers are client data
-        if self.headers.get("X-Forwarded-Proto", "").lower() == "https":
+        if self._is_https():
             self.send_header("Strict-Transport-Security", "max-age=31536000")
         for key, value in (headers or {}).items():
             self.send_header(key, value)
@@ -469,10 +486,13 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return False
 
+    def _is_https(self):
+        return request_is_https(self.headers)
+
     def _cookie(self, token, max_age):
         bits = ["%s=%s" % (COOKIE, token), "Path=/", "HttpOnly",
                 "SameSite=Strict", "Max-Age=%d" % max_age]
-        if self.headers.get("X-Forwarded-Proto", "").lower() == "https":
+        if self._is_https():
             bits.append("Secure")
         return "; ".join(bits)
 
@@ -1584,7 +1604,7 @@ class Handler(BaseHTTPRequestHandler):
     def _raw_cookie(self, name, value, max_age, secure=False):
         bits = ["%s=%s" % (name, value), "Path=/", "HttpOnly",
                 "SameSite=Lax", "Max-Age=%d" % max_age]
-        if secure or self.headers.get("X-Forwarded-Proto", "").lower() == "https":
+        if secure or self._is_https():
             bits.append("Secure")
         return "; ".join(bits)
 
@@ -1628,7 +1648,7 @@ class Handler(BaseHTTPRequestHandler):
         redirect_uri = (cfg.get("redirect_uri") or "").strip()
         if not redirect_uri:
             host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
-            scheme = "https" if self.headers.get("X-Forwarded-Proto", "").lower() == "https" else "http"
+            scheme = "https" if self._is_https() else "http"
             redirect_uri = "%s://%s/api/sso/oidc/callback" % (scheme, host.split(",")[0].strip())
         disc = self._oidc_discovery(issuer)
         auth_ep = disc.get("authorization_endpoint") or (issuer.rstrip("/") + "/authorize")
@@ -1648,7 +1668,7 @@ class Handler(BaseHTTPRequestHandler):
             "code_challenge_method": "S256",
         }
         url = auth_ep + "?" + urlencode(params)
-        secure = self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        secure = self._is_https()
         cookies = [
             self._raw_cookie("ep_oidc_state", state, 600, secure),
             self._raw_cookie("ep_oidc_ws", ws, 600, secure),
@@ -1685,7 +1705,7 @@ class Handler(BaseHTTPRequestHandler):
         client_secret = (cfg.get("client_secret") or "").strip()
         if not redirect_uri:
             host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
-            scheme = "https" if self.headers.get("X-Forwarded-Proto", "").lower() == "https" else "http"
+            scheme = "https" if self._is_https() else "http"
             redirect_uri = "%s://%s/api/sso/oidc/callback" % (scheme, host.split(",")[0].strip())
         disc = self._oidc_discovery(issuer)
         token_ep = disc.get("token_endpoint") or (issuer.rstrip("/") + "/token")
@@ -1765,7 +1785,7 @@ class Handler(BaseHTTPRequestHandler):
              "name": user.get("name", username), "role": user.get("role", "reviewer")}
         ttl_hours = int(os.environ.get("EP_SESSION_TTL_HOURS", "12"))
         token = auth.issue_session(root(), u, ttl_hours * 3600)
-        secure = self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        secure = self._is_https()
         cookies = [self._cookie(token, ttl_hours * 3600)]
         # clear oidc cookies
         for name in ("ep_oidc_state", "ep_oidc_ws", "ep_oidc_nonce", "ep_oidc_cv", "ep_oidc_ru"):
@@ -2141,7 +2161,7 @@ class Handler(BaseHTTPRequestHandler):
         if uri:
             return uri
         host = (self.headers.get("Host") or "").split(",")[0].strip()
-        scheme = "https" if (self.headers.get("X-Forwarded-Proto") or "") == "https" else "http"
+        scheme = "https" if self._is_https() else "http"
         return "%s://%s/app" % (scheme, host) if host else ""
 
     def _google_files(self, t):
