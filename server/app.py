@@ -173,6 +173,7 @@ def _demo_seed(force=False):
                     and (hours <= 0 or age < hours * 3600)):
                 return meta["run_id"]
 
+        os.makedirs(root(), exist_ok=True)
         _demo_reset_locked()
         os.makedirs(tenant_dir(DEMO_TENANT), exist_ok=True)
         billing.ensure(root(), DEMO_TENANT)

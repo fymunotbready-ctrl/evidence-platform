@@ -583,5 +583,17 @@ class BackupTests(unittest.TestCase):
         self.assertTrue(os.path.isdir(new))
 
 
+class PrivateWriteTests(unittest.TestCase):
+    def test_write_private_creates_missing_parent_dirs(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            path = os.path.join(tmp, "tenants", "new", "sessions.json")
+            auth._write_private(path, {"a": 1})
+            with open(path) as f:
+                self.assertEqual(json.load(f), {"a": 1})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()
