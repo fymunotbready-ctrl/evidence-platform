@@ -12,7 +12,7 @@ services:
       - key: EP_ADMIN_TOKEN
         generateValue: true
       - key: PORT
-        value: "8080"
+        value: "10000"
       - key: EP_TRUST_PROXY
         value: "1"
       # Public origin, e.g. https://app.yourdomain.com (Stripe return URLs).
