@@ -23,7 +23,7 @@ LANDING = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Evidence Platform - security questionnaires, answered with evidence</title>
+<title>Exhibit - security questionnaires, answered with evidence</title>
 <style>
 :root{--ink:#0a0a0a;--muted:#6e6e73;--muted-2:#86868b;--line:#e5e5ea;--bg:#fff;--paper:#f5f5f7;--panel:#fff;--brand:#0a0a0a;--blue:#0066cc;--blue-2:#2997ff;--accent:#2997ff}
 *{box-sizing:border-box}
@@ -164,7 +164,7 @@ footer{max-width:1180px;margin:0 auto;padding:36px 24px 48px;color:var(--muted);
     <p class="pricing-note">Paid plans are monthly Stripe subscriptions created server-side; card details never touch this app and the signed webhook, not the browser, changes the plan. Every flagged answer still needs a named human decision before export - no plan can auto-send.</p>
   </section>
 </main>
-<footer>Evidence Platform - answers cited from your policies, approved by a named human. Not a certification or an audit opinion. Contact: <a href="mailto:rickbusiness52@gmail.com">rickbusiness52@gmail.com</a>.</footer>
+<footer>Exhibit - answers cited from your policies, approved by a named human. Not a certification or an audit opinion. Contact: <a href="mailto:rickbusiness52@gmail.com">rickbusiness52@gmail.com</a>.</footer>
 </body>
 </html>
 """
@@ -241,7 +241,7 @@ PAGE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Evidence Platform</title>
+<title>Exhibit</title>
 <style>
 :root{--ink:#0a0a0a;--muted:#6e6e73;--muted-2:#86868b;--line:#e5e5ea;--line-2:#d2d2d7;--brand:#0a0a0a;--blue:#0066cc;--blue-2:#2997ff;--accent:#2997ff;--ok:#0066cc;--warn:#8a5a00;--bad:#b3261e;--bg:#f5f5f7;--panel:#fff}
 *{box-sizing:border-box}

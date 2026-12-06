@@ -94,7 +94,7 @@ class DemoTests(unittest.TestCase):
                         "the public demo must seed and answer in under 30 seconds")
         self.assertEqual(status, 200, body)
         self.assertTrue(final_url.endswith("/app"), final_url)
-        self.assertIn(b"Evidence Platform", body)
+        self.assertIn(b"Exhibit", body)
 
         status, body, _, _ = self.req(opener, "/api/workspace")
         self.assertEqual(status, 200, body)

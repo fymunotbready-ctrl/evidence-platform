@@ -39,9 +39,9 @@ def page():
     rows = "".join(f"<tr><td>{html.escape(n)}</td><td style='color:{'green' if ok else 'red'}'>{'PASS' if ok else 'FAIL'}</td>"
                    f"<td>{html.escape(d)}</td></tr>" for n, ok, d in status())
     cl = "".join(f"<tr><td>{html.escape(c)}</td><td>{n}</td></tr>" for c, n in clients()) or "<tr><td colspan=2>No clients yet</td></tr>"
-    return ("<html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>Evidence Platform</title>"
+    return ("<html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>Exhibit</title>"
             "<style>body{font-family:sans-serif;margin:16px}td,th{padding:6px;border-bottom:1px solid #ccc;text-align:left}</style></head>"
-            f"<body><h2>Evidence Platform</h2><h3>Modules</h3><table><tr><th>Module</th><th>Status</th><th>Detail</th></tr>{rows}</table>"
+            f"<body><h2>Exhibit</h2><h3>Modules</h3><table><tr><th>Module</th><th>Status</th><th>Detail</th></tr>{rows}</table>"
             f"<h3>Clients</h3><table><tr><th>Client</th><th>Logged actions</th></tr>{cl}</table></body></html>")
 
 

@@ -1,4 +1,4 @@
-# Deploying Evidence Platform
+# Deploying Exhibit
 
 This guide is for a non-expert operator. It assumes you can run shell commands and edit
 environment variables. It does not require a managed database: all state lives in one

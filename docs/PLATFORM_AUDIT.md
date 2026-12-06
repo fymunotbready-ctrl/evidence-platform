@@ -1,4 +1,4 @@
-# Evidence Platform — Complete Audit and Verified State
+# Exhibit — Complete Audit and Verified State
 
 Repository: `fymunotbready-ctrl/evidence-platform`  
 Branch: `master`  
@@ -7,7 +7,7 @@ Tests: `python3 -m unittest discover -s tests` → **321 tests, OK**
 
 ## 1. What the product is
 
-Evidence Platform is a Python web application and CLI that answers enterprise
+Exhibit is a Python web application and CLI that answers enterprise
 security questionnaires from a customer's own policy documents. Every auto-answer
 carries a cited source sentence; answers that cannot be supported are held for
 human review. Nothing is exported until a named person approves every flagged

@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: evidence-platform
+    name: exhibit
     runtime: docker
     plan: starter
     healthCheckPath: /api/health

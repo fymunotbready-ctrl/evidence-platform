@@ -1,4 +1,4 @@
-# Evidence Platform
+# Exhibit
 
 Run tests: `bash run_tests.sh`   Demo: `python3 -m core.cli demo`
 
@@ -114,8 +114,8 @@ without a code change: `EP_LIMIT_<PLAN>_QUESTIONS`, `EP_LIMIT_<PLAN>_SEATS`,
 Do this once, in Stripe **test mode** first, then repeat in live mode.
 
 1. **Create two Products** in the Stripe dashboard (Products → Add product):
-   - `Evidence Platform — Team` with a recurring monthly price.
-   - `Evidence Platform — Business` with a recurring monthly price.
+   - `Exhibit — Team` with a recurring monthly price.
+   - `Exhibit — Business` with a recurring monthly price.
    Copy each `price_...` id.
 2. **Activate the Customer Portal** (Settings → Billing → Customer portal): enable
    cancel, plan change and payment-method update. The console's *Manage billing*

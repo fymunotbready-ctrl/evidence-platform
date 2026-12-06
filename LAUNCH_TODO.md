@@ -62,9 +62,9 @@ terminal and its free name rotates. Publish the app instead:
    → **New → Blueprint**, pick this repository. Render reads `render.yaml`, which
    already asks for a free Docker web service with `/api/health` as its check.
 2. **[you]** Approve the Blueprint. Your URL is
-   `https://evidence-platform-demo.onrender.com` (the name in `render.yaml`) and
+   `https://exhibit-demo.onrender.com` (the name in `render.yaml`) and
    it stays the same across deploys and restarts.
-3. **[you]** Open `https://evidence-platform-demo.onrender.com/api/health`; it
+3. **[you]** Open `https://exhibit-demo.onrender.com/api/health`; it
    must say `"ok": true`. The first load after a quiet spell takes ~1 minute
    (free services sleep), then it is fast.
 
@@ -125,7 +125,7 @@ configured" error and nobody is charged — that is deliberate.
 2. **[you] [paid]** Enable **Google Drive API** for it (free quota is enough to
    start; billing may be required by Google).
 3. **[you]** **APIs & Services → OAuth consent screen**: External, app name
-   `Evidence Platform`, your support email, scopes `drive.file`.
+   `Exhibit`, your support email, scopes `drive.file`.
    Add yourself as a test user while the app is unverified.
 4. **[you]** **Credentials → Create credentials → OAuth client ID → Web
    application**:

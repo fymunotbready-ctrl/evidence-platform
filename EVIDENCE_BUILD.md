@@ -8,7 +8,7 @@ Put this file in the repo root. Kickoff prompt for the agent:
 
 ## 1. MISSION
 
-Turn Evidence Platform from "works on my machine" into a product I can send a buyer as a **live link**: upload a real security questionnaire, get cited answers, review, approve, export.
+Turn Exhibit from "works on my machine" into a product I can send a buyer as a **live link**: upload a real security questionnaire, get cited answers, review, approve, export.
 
 Goal: a company can use it for real work and trust the output.
 

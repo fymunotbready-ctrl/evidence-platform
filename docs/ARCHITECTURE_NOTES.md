@@ -4,7 +4,7 @@ No secrets, customer text or sample answers in this file.
 
 ## Runtime shape
 
-Evidence Platform is a standard-library Python application. There is no Node or
+Exhibit is a standard-library Python application. There is no Node or
 frontend build step.
 
 - `server/app.py` — one `ThreadingHTTPServer` with the JSON API, the console HTML,
