@@ -27,10 +27,20 @@ Legend: **[you]** = you must do it (no code can), **[paid]** = costs money.
    `$HOME/evidence.log`.
 2. **[you]** Start the public link:
    ```bash
-   ssh -o StrictHostKeyChecking=no -R 80:localhost:8080 nokey@localhost.run
+   ssh -o ServerAliveInterval=60 -o StrictHostKeyChecking=no -R 80:localhost:8080 nokey@localhost.run
    ```
    Copy the `https://….lhr.life` URL it prints. Leave that terminal open; the
    link dies when it closes.
+   This is a *demo* link, not your public address. On the free tier the name
+   rotates (so a URL you shared stops working) and free tunnels share one speed
+   pool, which is the `burst` bar you see. **Keep the name between reconnects:**
+   generate an SSH key (`ssh-keygen -t ed25519`), add the `.pub` at
+   <https://admin.localhost.run>, then drop `nokey@` and use your account name:
+   ```bash
+   ssh -o ServerAliveInterval=60 -R 80:localhost:8080 YOUR-USER@localhost.run
+   ```
+   You still have to leave the tunnel open, and Termux sleeping kills it.
+   **To actually publish (a URL customers keep), use Render below — not the tunnel.**
 3. **[you]** Open the link on a laptop, tap **"Start your free trial"**, then
    check the Pricing section shows Trial `$0`, Team, Business.
 4. **[you]** In the console: upload a questionnaire, run it, approve the one
@@ -42,6 +52,27 @@ Legend: **[you]** = you must do it (no code can), **[paid]** = costs money.
 
 This is the demo that proves the product. Everything after here turns it into a
 business.
+
+### The permanent public URL (do this once, free)
+
+The phone tunnel can never be your public address: it is bound to one sleep-prone
+terminal and its free name rotates. Publish the app instead:
+
+1. **[you]** Push the repo (already done) and go to <https://dashboard.render.com>
+   → **New → Blueprint**, pick this repository. Render reads `render.yaml`, which
+   already asks for a free Docker web service with `/api/health` as its check.
+2. **[you]** Approve the Blueprint. Your URL is
+   `https://evidence-platform-demo.onrender.com` (the name in `render.yaml`) and
+   it stays the same across deploys and restarts.
+3. **[you]** Open `https://evidence-platform-demo.onrender.com/api/health`; it
+   must say `"ok": true`. The first load after a quiet spell takes ~1 minute
+   (free services sleep), then it is fast.
+
+That URL works even when your phone is off, and it is the one to give to anyone.
+The free plan keeps data in `/tmp`, so the demo workspace is re-seeded and resets
+on deploy — fine for trying the product, **not for real customers**. For real
+customers switch to `render.production.yaml` (Starter plan, 10 GB persistent
+disk), set the Stripe keys there, and use that URL as `EP_PUBLIC_URL`.
 
 ---
 
