@@ -819,6 +819,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._need("admin"):
                     return
                 return self._approvals_set(self._tenant())
+            tp = re.fullmatch(r"/api/trust/([a-z0-9][a-z0-9-]{0,39})/(publish|unpublish)",
+                              self.path.split("?", 1)[0])
+            if tp:
+                if not self._need("admin"):
+                    return
+                return self._trust_publish(tp.group(1), tp.group(2), user)
             if self.path == "/api/llm/config":
                 if not self._need("admin"):
                     return
@@ -2391,7 +2397,13 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"run_id": run_id, "meta": meta})
 
     def _published_list(self, ws):
+        # The public trust page lists only answers a named reviewer approved and
+        # an admin then chose to publish. A flagged suggestion is never public.
         out = []
+        try:
+            state = {i["id"]: i for i in _engine(ws).queue.all()}
+        except Exception:
+            state = {}
         rd = tenant_dir(ws, "runs")
         if os.path.isdir(rd):
             for rid in os.listdir(rd):
@@ -2408,10 +2420,19 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, OSError):
                     continue
                 for r in results:
-                    if r.get("review_id") in published and r.get("needs_review"):
-                        out.append({"run_id": rid, "question": r.get("question"),
-                                    "answer": r.get("final_answer") or r.get("answer"),
-                                    "source": (r.get("citations") or [{}])[0].get("source")})
+                    review_id = r.get("review_id")
+                    if review_id not in published:
+                        continue
+                    item = state.get(review_id) or {}
+                    if item.get("status") not in ("approved", "edited"):
+                        continue
+                    # The reviewer's decision lives in the queue, not in
+                    # results.json, so the public page must show the reviewed
+                    # text (an edit or approval), never the raw suggestion.
+                    out.append({"run_id": rid, "question": r.get("question"),
+                                "answer": (item.get("final_answer")
+                                           or r.get("final_answer") or r.get("answer")),
+                                "source": (r.get("citations") or [{}])[0].get("source")})
         return self._send(200, {"workspace": ws, "published": out})
 
     def _access_request(self):
@@ -2738,6 +2759,64 @@ class Handler(BaseHTTPRequestHandler):
         checks["ai_check"] = _verify_mod.provider()["mode"]
         return self._send(200 if ok else 503, {"ok": ok, "checks": checks,
                                               "version": self.server_version})
+
+    def _trust_publish(self, ws, action, user):
+        """Explicitly add or remove one approved answer on the public trust page.
+
+        Two gates stand between a reviewer and a public answer: the caller must
+        be an admin, and the request must repeat the action name in `confirm`.
+        That keeps a stray click, a replayed form post or an outsider from
+        publishing, and it makes an unpublish just as deliberate as a publish.
+        """
+        if ws != user["workspace"]:
+            return self._send(404, {"error": "Not found"})
+        try:
+            body = json.loads(self._body() or b"{}")
+        except ValueError:
+            raise ValueError("Body must be JSON")
+        if not isinstance(body, dict):
+            raise ValueError("Body must be a JSON object")
+        if body.get("confirm") != action:
+            raise ValueError("Publishing needs explicit confirmation: send "
+                             "\"confirm\": \"%s\"" % action)
+        review_id = str(body.get("review_id") or "").strip()
+        if not re.fullmatch(r"[0-9a-f]{8}", review_id):
+            raise ValueError("review_id must be an 8-character hex id")
+        rd = tenant_dir(ws, "runs")
+        if not os.path.isdir(rd):
+            return self._send(404, {"error": "Not found"})
+        for rid in sorted(os.listdir(rd)):
+            rp = os.path.join(rd, rid, "results.json")
+            if not os.path.isfile(rp):
+                continue
+            try:
+                with open(rp) as f:
+                    results = json.load(f)
+            except (ValueError, OSError):
+                continue
+            if not any(r.get("review_id") == review_id for r in results):
+                continue
+            if action == "publish":
+                state = {i["id"]: i for i in _engine(ws).queue.all()}
+                if (state.get(review_id) or {}).get("status") not in ("approved", "edited"):
+                    return self._send(400, {"error":
+                                            "Only an answer a named reviewer approved can be published"})
+            with _tlock(ws):
+                meta = self._run_meta_load(ws, rid)
+                published = [x for x in (meta.get("published") or []) if x != review_id]
+                if action == "publish":
+                    published.append(review_id)
+                meta["published"] = published
+                with open(self._run_meta_path(ws, rid), "w") as f:
+                    json.dump(meta, f, sort_keys=True)
+            self._audit(user, "trust." + action, {"run_id": rid, "review_id": review_id})
+            return self._send(200, {
+                "review_id": review_id, "run_id": rid, "workspace": ws,
+                "published": action == "publish", "trust_url": "/trust/" + ws,
+                "note": ("Anyone with the trust link can now read this answer."
+                         if action == "publish" else
+                         "This answer is no longer on the public trust page.")})
+        return self._send(404, {"error": "Not found"})
 
     def _trust(self, path):
         ws = path.split("/", 3)[-1].split("?")[0].strip("/")

@@ -62,7 +62,8 @@ human, an account, money or a third party.
 
 ## 7. Product completeness (M5-M8)
 - [ ] M5: category assignment, email/Slack notifications, due dates.
-- [ ] M6: explicit publish/unpublish controls for the trust page.
+- [x] M6: explicit admin-only publish/unpublish controls for the trust page
+      (confirm step, approved-answer gate, audit); see `TASKS.md` 6.3/6.4.
 - [ ] M7: measure time-to-first-approved-answer and fix onboarding friction.
 - [ ] M8: collect permissioned real questionnaires with a human answer key and
       rerun the benchmark.

@@ -60,8 +60,16 @@ Updated 2026-12-03.
   failure paths are covered too.
 - **M5:** review queue, roles, audit and blocking export exist. Category
   assignment, email/Slack notifications and due dates do not.
-- **M6:** a public workspace trust page exists from approved answers. The
-  per-workspace value report, publishing control and our own trust page do not.
+- **M6:** a public workspace trust page exists from approved answers. Publishing
+  is an explicit, admin-only action per answer (`POST /api/trust/<ws>/publish`
+  and `/unpublish`, each refused unless `"confirm"` repeats the action name),
+  only an answer a named reviewer approved is eligible, the public page shows
+  the reviewer's decision rather than the raw suggestion, both actions are
+  audited as `trust.publish`/`trust.unpublish`, and the console asks before an
+  answer goes public. `tests/test_trust_publish.py` covers the confirm gate,
+  the admin/viewer/reviewer gates, the approval gate, workspace isolation and
+  the audit trail. The per-workspace value report and our own trust page do
+  not exist.
 - **M7:** self-serve signup, a seeded demo and empty states exist. The landing
   page is the public front door in every deployment: its pricing cards read
   their limits from `billing`, an optional display price can be set, and the CTA
@@ -73,7 +81,6 @@ Updated 2026-12-03.
 
 ## Not started
 
-- M6 publishing a trust page with explicit confirm/unpublish controls.
 - M7 measured onboarding and friction fixes.
 
 ## Blocked / human-only

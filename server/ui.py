@@ -555,6 +555,7 @@ hr{border:0;border-top:1px solid var(--line)}
   <section id="trust-panel" hidden>
     <h2>Trust center</h2>
     <p class="hint">Public answers for your workspace: <a id="trust-link" target="_blank" rel="noopener">/trust/&lt;workspace&gt;</a></p>
+    <p class="hint">Only an answer a named reviewer approved can be published, only an admin can do it, and the console asks you to confirm before it goes public. Unpublish removes it again.</p>
   </section>
 
   <section id="value-panel" hidden>
@@ -647,6 +648,7 @@ JS = r"""(function () {
 
   function el(id) { return document.getElementById(id); }
   function canReview() { return me && (me.role === "reviewer" || me.role === "admin"); }
+  function canAdmin() { return me && me.role === "admin"; }
   function isAdmin() { return me && me.role === "admin"; }
 
   function arrangeSections() {
@@ -1236,7 +1238,8 @@ JS = r"""(function () {
     meta.className = "meta";
     meta.textContent = "Confidence " + it.confidence + " - sources: " +
                        ((it.sources && it.sources.length) ? it.sources.join(", ") : "none") +
-                       " - status: " + it.status + (it.reviewer ? " by " + it.reviewer : "");
+                       " - status: " + it.status + (it.reviewer ? " by " + it.reviewer : "") +
+                       (it.published ? " - on the public trust page" : "");
     box.appendChild(meta);
     if (it.cited_passage) {
       var cite = document.createElement("blockquote");
@@ -1256,6 +1259,18 @@ JS = r"""(function () {
       agentMeta.textContent = "Agent route: " + (it.automation || "review") +
                              " - " + (it.agent.reason || "no reason recorded");
       box.appendChild(agentMeta);
+    }
+    // Publishing is its own decision: it stays available after a run is
+    // finalized (that is when a reviewer publishes), and it is admin-only.
+    if (canAdmin()) {
+      var pubActs = document.createElement("div");
+      pubActs.className = "buttons";
+      var pub = document.createElement("button");
+      pub.className = "small ghost";
+      pub.textContent = it.published ? "Unpublish from trust center" : "Publish to trust center";
+      pub.onclick = function () { publishAnswer(it); };
+      pubActs.appendChild(pub);
+      box.appendChild(pubActs);
     }
     if (locked || !canReview()) { return box; }
     var ta = document.createElement("textarea");
@@ -1324,6 +1339,23 @@ JS = r"""(function () {
     }).then(function () {
       show("Recorded: " + decision + " for " + itemId + ".", "ok");
       return load();
+    }).catch(showErr);
+  }
+
+  function publishAnswer(it) {
+    var action = it.published ? "unpublish" : "publish";
+    var ask = it.published
+      ? "Remove this answer from the public trust center?"
+      : "Publish this approved answer to the public trust center? Anyone with the trust link can read it.";
+    if (!window.confirm(ask)) { return; }
+    api("/api/trust/" + encodeURIComponent(me.workspace) + "/" + action, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ review_id: it.review_id, confirm: action })
+    }).then(function () {
+      show(action === "publish" ? "Published to the trust center." : "Removed from the trust center.", "ok");
+      if (currentRun) { openRun(currentRun); }
+      return loadTrust();
     }).catch(showErr);
   }
 

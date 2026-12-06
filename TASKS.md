@@ -37,6 +37,13 @@
 ## Phase 6: Trust center (M6)
 - [x] 6.1 Publishing controls: per-run published answer list via meta.published + /api/published/<ws>
 - [x] 6.2 Request-access flow: POST /api/access-request records requests (placeholder, no legal claims)
+- [x] 6.3 Explicit publish/unpublish: admin-only POST /api/trust/<ws>/publish and
+      /unpublish, each refused without `"confirm": "publish"|"unpublish"`; only an
+      answer a named reviewer approved is eligible; published text is the reviewer's
+      decision, not the raw suggestion; audited as `trust.publish`/`trust.unpublish`
+- [x] 6.4 Console control: admins get Publish/Unpublish per flagged answer (works
+      after finalize), behind a `window.confirm` dialog; the public list never
+      carries reviewer names or review ids
 
 ## Phase 7: Hardening you can do alone
 - [x] 7.1 TOTP MFA (stdlib) for admin accounts, with recovery codes
