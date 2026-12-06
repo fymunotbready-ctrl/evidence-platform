@@ -62,9 +62,11 @@ terminal and its free name rotates. Publish the app instead:
    → **New → Blueprint**, pick this repository. Render reads `render.yaml`, which
    already asks for a free Docker web service with `/api/health` as its check.
 2. **[you]** Approve the Blueprint. Your URL is
-   `https://exhibit-demo.onrender.com` (the name in `render.yaml`) and
+   `https://exhibit-demo-hrxo.onrender.com` (Render may append a short
+   random suffix like `-hrxo` if the plain name is taken; use the exact URL
+   shown in your Render dashboard) and
    it stays the same across deploys and restarts.
-3. **[you]** Open `https://exhibit-demo.onrender.com/api/health`; it
+3. **[you]** Open `https://exhibit-demo-hrxo.onrender.com/api/health`; it
    must say `"ok": true`. The first load after a quiet spell takes ~1 minute
    (free services sleep), then it is fast.
 
