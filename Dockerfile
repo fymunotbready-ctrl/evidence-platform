@@ -17,6 +17,6 @@ EXPOSE 8080
 VOLUME ["/data"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD python3 -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.environ.get('PORT','8080'), timeout=3).read()"
+  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3).read()"
 
-CMD ["sh", "-c", "python3 -m server.app --host 0.0.0.0 --port ${PORT:-8080}"]
+CMD ["python3", "-m", "server.app", "--host", "0.0.0.0", "--port", "8080"]

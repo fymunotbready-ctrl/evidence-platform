@@ -10,7 +10,7 @@ services:
       - key: EP_ADMIN_TOKEN
         generateValue: true
       - key: PORT
-        value: "10000"
+        value: "8080"
       - key: EP_DATA
         value: /tmp/ep/demo-data
       - key: EVIDENCE_HOME
