@@ -164,7 +164,7 @@ footer{max-width:1180px;margin:0 auto;padding:36px 24px 48px;color:var(--muted);
     <p class="pricing-note">Paid plans are monthly Stripe subscriptions created server-side; card details never touch this app and the signed webhook, not the browser, changes the plan. Every flagged answer still needs a named human decision before export - no plan can auto-send.</p>
   </section>
 </main>
-<footer>Exhibit - answers cited from your policies, approved by a named human. Not a certification or an audit opinion. Contact: <a href="mailto:rickbusiness52@gmail.com">rickbusiness52@gmail.com</a>.</footer>
+<footer>Exhibit - answers cited from your policies, approved by a named human. Not a certification or an audit opinion. <a href="/privacy">Privacy</a> &middot; <a href="/terms">Terms</a> &middot; <a href="mailto:rickbusiness52@gmail.com">Contact</a>.</footer>
 </body>
 </html>
 """
@@ -1876,3 +1876,142 @@ JS = r"""(function () {
   }).catch(function () { signedOut(); });
 }());
 """
+
+
+_LEGAL_CSS = """<style>
+:root{--ink:#0a0a0a;--muted:#6e6e73;--line:#e5e5ea;--bg:#fff;--paper:#f5f5f7;--blue:#0066cc}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Helvetica Neue",Helvetica,Arial,sans-serif;color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}
+main{max-width:760px;margin:0 auto;padding:72px 24px 96px}
+h1{font-size:clamp(34px,5vw,48px);line-height:1.05;letter-spacing:-.04em;margin:0 0 12px}
+.sub{color:var(--muted);font-size:14px;margin:0 0 40px}
+h2{font-size:18px;letter-spacing:-.02em;margin:40px 0 10px}
+p,li{color:#1d1d1f}
+ul{padding-left:20px}
+a{color:var(--blue)}
+footer{max-width:760px;margin:0 auto;padding:36px 24px 48px;color:var(--muted);font-size:13px;border-top:1px solid var(--line)}
+@media(max-width:680px){main,footer{padding-left:18px;padding-right:18px}}
+</style>"""
+
+
+def _legal_page(title, body):
+    return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+            "<title>%s - Exhibit</title>\n%s\n</head><body>\n"
+            "<main>\n<h1>%s</h1>\n<p class=\"sub\">Last updated: 6 December 2026. Contact: "
+            "<a href=\"mailto:rickbusiness52@gmail.com\">rickbusiness52@gmail.com</a>.</p>\n%s\n"
+            "</main>\n<footer>Exhibit - answers cited from your policies, approved by a named human. "
+            "Not a certification or an audit opinion. <a href=\"/\">Home</a> &middot; "
+            "<a href=\"/privacy\">Privacy</a> &middot; <a href=\"/terms\">Terms</a> &middot; "
+            "<a href=\"mailto:rickbusiness52@gmail.com\">Contact</a>.</footer>\n"
+            "</body></html>\n") % (title, _LEGAL_CSS, title, body)
+
+
+def privacy():
+    body = """
+<p>Exhibit ("we", "us") helps teams answer security questionnaires from their own
+policy documents, with every draft citing the source sentence. This policy
+describes what we collect and how we handle it.</p>
+
+<h2>What we collect</h2>
+<ul>
+  <li><strong>Account data:</strong> workspace name, username, display name, password
+    hash, role, and multi-factor authentication secret if you enroll.</li>
+  <li><strong>Content you upload:</strong> policy documents, questionnaires, and the
+    answers, citations, and review decisions produced from them.</li>
+  <li><strong>Usage and audit data:</strong> run history, review decisions, timestamps,
+    IP address and user agent for sign-in and security events.</li>
+  <li><strong>Billing data (if you ever enable paid plans):</strong> handled by Stripe;
+    we store only the plan, status, and usage counters, never card details.</li>
+  <li><strong>Optional connectors:</strong> if you connect Google Drive, we store the
+    OAuth tokens needed to read the folders you choose and import only the files you
+    select.</li>
+</ul>
+
+<h2>How we use it</h2>
+<p>We use your data to provide, secure, and improve the service: parsing documents,
+drafting and routing answers, recording review decisions, enforcing plan limits, and
+producing exports. We do not sell your data. We do not use your documents to train
+models for other customers.</p>
+
+<h2>AI and third parties</h2>
+<p>Drafting runs on the LLM provider configured for your workspace (a hosted provider,
+a local endpoint you point us at, or our default). Documents and questions are sent
+to that provider to generate drafts. If you connect Google Drive or Stripe, data flows
+to those services under their own terms.</p>
+
+<h2>Storage and security</h2>
+<p>Data is stored on the server hosting your workspace, transmitted over HTTPS, and
+accessed only by authenticated members of your workspace according to their role.
+Passwords are stored as salted hashes. Sessions use HttpOnly cookies. We cannot
+guarantee absolute security; please report vulnerabilities to the contact above.</p>
+
+<h2>Retention and deletion</h2>
+<p>You can delete your workspace and its data at any time from the console. Audit logs
+may be retained for a reasonable period for security and compliance. Backups, where
+configured, follow the same retention.</p>
+
+<h2>Children</h2>
+<p>Exhibit is a business tool and is not intended for children under 16. We do not
+knowingly collect data from children.</p>
+
+<h2>Changes</h2>
+<p>We may update this policy and will change the "Last updated" date. Continued use
+after a change means you accept the new policy.</p>
+
+<h2>Contact</h2>
+<p>Questions about privacy: <a href="mailto:rickbusiness52@gmail.com">rickbusiness52@gmail.com</a>.</p>
+"""
+    return _legal_page("Privacy policy", body)
+
+
+def terms():
+    body = """
+<p>These terms govern your use of Exhibit. By creating a workspace or using the
+service you agree to them. If you do not agree, do not use the service.</p>
+
+<h2>The service</h2>
+<p>Exhibit helps you draft answers to security questionnaires from your own policy
+documents, with each draft citing the source sentence, and routes unsupported
+answers to a named human reviewer before export. It is a drafting and review tool,
+not a certification, audit opinion, or legal advice.</p>
+
+<h2>Your account and data</h2>
+<p>You are responsible for your workspace, its users, and the documents you upload.
+You must have the right to upload and process those documents. You own your data;
+we process it only to provide the service.</p>
+
+<h2>Acceptable use</h2>
+<ul>
+  <li>Do not upload documents you do not have rights to.</li>
+  <li>Do not attempt to bypass review, auto-send answers, or misrepresent drafts as
+    certified or audited.</li>
+  <li>Do not attempt to access other workspaces or probe the service for
+    vulnerabilities beyond responsible disclosure.</li>
+  <li>Do not use the service for unlawful purposes.</li>
+</ul>
+
+<h2>No certification claims</h2>
+<p>Nothing exported from Exhibit is a certification, attestation, or audit opinion.
+Final responsibility for every submitted answer rests with you and your named
+reviewers. Plan limits and review gates are enforced on the server and cannot be
+bypassed by a plan.</p>
+
+<h2>Availability</h2>
+<p>The service is provided "as is" and "as available". We may change, suspend, or
+discontinue features. Free and trial tiers may be rate-limited or reset. We are
+not liable for indirect, incidental, or consequential damages.</p>
+
+<h2>Termination</h2>
+<p>You may stop using the service at any time. We may suspend or terminate access for
+violations of these terms or for security reasons. On termination your data may be
+deleted according to our retention policy.</p>
+
+<h2>Changes</h2>
+<p>We may update these terms and will change the "Last updated" date. Continued use
+after a change means you accept the new terms.</p>
+
+<h2>Contact</h2>
+<p>Questions about these terms: <a href="mailto:rickbusiness52@gmail.com">rickbusiness52@gmail.com</a>.</p>
+"""
+    return _legal_page("Terms of service", body)

@@ -241,4 +241,5 @@ configured" error and nobody is charged — that is deliberate.
       which a named human approved;
 - [ ] the public trust page contains only answers an admin explicitly published;
 - [ ] backups restore into a working app, and `/api/health` is watched;
-- [ ] Terms, Privacy and DPA are published and linked.
+- [x] Terms and Privacy are published and linked (`/terms`, `/privacy`).
+- [ ] DPA (deferred - add when first enterprise customer asks).

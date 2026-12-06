@@ -577,6 +577,12 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/app":
             return self._send(200, raw=ui.PAGE.encode(), ctype="text/html; charset=utf-8",
                               headers={"Content-Security-Policy": ui.CSP})
+        if route == "/privacy":
+            return self._send(200, raw=ui.privacy().encode(), ctype="text/html; charset=utf-8",
+                              headers={"Content-Security-Policy": ui.CSP})
+        if route == "/terms":
+            return self._send(200, raw=ui.terms().encode(), ctype="text/html; charset=utf-8",
+                              headers={"Content-Security-Policy": ui.CSP})
         if route in ("/", "/index.html"):
             # The public front door is the marketing page in every deployment;
             # the console lives at /app so a stranger can read pricing and start
