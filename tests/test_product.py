@@ -109,11 +109,20 @@ class ProductTests(unittest.TestCase):
         return h, name, json.loads(out)
 
     # --- console -----------------------------------------------------------
-    def test_console_page_served_with_csp(self):
+    def test_landing_page_is_the_public_front_door(self):
         code, body, headers = self.req("GET", "/")
         self.assertEqual(code, 200)
         self.assertIn("text/html", headers.get("Content-Type", ""))
-        self.assertIn(b"Evidence Platform", body)
+        self.assertIn(b'id="pricing"', body)
+        self.assertIn(b"Start your free trial", body)
+        self.assertIn("script-src 'self'", headers.get("Content-Security-Policy", ""))
+        self.assertEqual(headers.get("X-Frame-Options"), "DENY")
+
+    def test_console_page_served_with_csp(self):
+        code, body, headers = self.req("GET", "/app")
+        self.assertEqual(code, 200)
+        self.assertIn("text/html", headers.get("Content-Type", ""))
+        self.assertIn(b"signup-form", body)
         self.assertIn("script-src 'self'", headers.get("Content-Security-Policy", ""))
         self.assertEqual(headers.get("X-Frame-Options"), "DENY")
         self.assertEqual(headers.get("Cache-Control"), "no-store")

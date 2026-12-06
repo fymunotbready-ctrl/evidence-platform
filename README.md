@@ -65,6 +65,12 @@ Every workspace starts on a monthly **Trial** and is limited server-side:
 | Team | 500 | 10 | 200 |
 | Business | 5,000 | 50 | 2,000 |
 
+The landing page at `/` is the public front door in every deployment (the
+console is at `/app`). Its pricing cards read these limits from the code and
+link straight to a free Trial; set `EP_DISPLAY_PRICE_TEAM` and
+`EP_DISPLAY_PRICE_BUSINESS` (for example `$79`) to show a monthly price,
+otherwise a card says the price is confirmed on Stripe's checkout page.
+
 Limits are enforced where the work happens, not in the browser: a questionnaire
 upload is checked against the question and agent-run allowance before any answer is
 drafted (HTTP `402` with the plan, the limit and an upgrade hint), and adding a user

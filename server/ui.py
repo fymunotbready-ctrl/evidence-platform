@@ -9,6 +9,11 @@ cookie; the page never stores a token, and the reviewer name on a decision is
 whatever identity the server resolved, not text typed into a box.
 """
 
+import html
+import os
+
+from server import billing
+
 CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; "
        "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; "
        "frame-ancestors 'none'")
@@ -74,8 +79,22 @@ h1 em{font-style:normal;color:var(--muted-2)}
 .example-card .q{font-size:15px;font-weight:650;margin:0 0 12px}
 .example-card .a{border-left:2px solid var(--blue);padding:10px 0 10px 16px;margin:0 0 14px;font-size:15px}
 .example-card .cite{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);margin:0}
+.pricing{margin-top:90px;padding-top:64px;border-top:1px solid var(--line)}
+.pricing-title{font-size:clamp(30px,4vw,44px);line-height:1.08;letter-spacing:-.045em;font-weight:600;margin:0 0 14px;max-width:780px}
+.pricing-lede{color:var(--muted);font-size:17px;max-width:660px;margin:0}
+.plans{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:36px;align-items:stretch}
+.plan{background:#fff;border:1px solid var(--line);border-radius:14px;padding:26px;display:flex;flex-direction:column}
+.plan.featured{border-color:var(--ink);box-shadow:0 1px 0 var(--ink)}
+.plan-head h3{font-size:18px;letter-spacing:-.02em;margin:0 0 4px}
+.plan-blurb{color:var(--muted);font-size:14px;margin:0;min-height:42px}
+.plan-price{font-size:34px;line-height:1.1;letter-spacing:-.04em;font-weight:600;margin:20px 0 0}
+.plan-price span{display:block;font-size:13px;font-weight:400;letter-spacing:0;color:var(--muted);margin-top:6px}
+.plan-list{list-style:none;margin:20px 0 26px;padding:0;font-size:14px;color:var(--muted)}
+.plan-list li{padding:8px 0;border-top:1px solid var(--line)}
+.plan-button{margin-top:auto;height:46px;font-size:14px}
+.pricing-note{color:var(--muted);font-size:13px;max-width:780px;margin:28px 0 0}
 footer{max-width:1180px;margin:0 auto;padding:36px 24px 48px;color:var(--muted);font-size:13px;border-top:1px solid var(--line)}
-@media(max-width:900px){.hero{grid-template-columns:1fr;gap:40px;min-height:0;padding-top:20px}.hero-panel{min-height:340px}.steps{grid-template-columns:1fr;border-top:0;margin-top:48px}.step{border-right:0;border-top:1px solid var(--line);padding:24px 0}.statement{margin-top:56px;padding:40px 0}.example{grid-template-columns:1fr;margin-top:48px}main{padding-top:48px}}
+@media(max-width:900px){.hero{grid-template-columns:1fr;gap:40px;min-height:0;padding-top:20px}.hero-panel{min-height:340px}.steps{grid-template-columns:1fr;border-top:0;margin-top:48px}.step{border-right:0;border-top:1px solid var(--line);padding:24px 0}.statement{margin-top:56px;padding:40px 0}.example{grid-template-columns:1fr;margin-top:48px}.plans{grid-template-columns:1fr}.plan-blurb{min-height:0}main{padding-top:48px}}
 @media(max-width:680px){.header-inner{padding:14px 18px}nav{gap:14px;font-size:13px}nav a:first-child{display:none}.brand span{display:none}h1{font-size:clamp(44px,13vw,62px)}main{padding-left:18px;padding-right:18px}.strip{margin-left:-18px;margin-right:-18px;padding-left:18px;padding-right:18px}footer{padding-left:18px;padding-right:18px}}
 </style>
 </head>
@@ -83,7 +102,7 @@ footer{max-width:1180px;margin:0 auto;padding:36px 24px 48px;color:var(--muted);
 <header class="site-header">
   <div class="header-inner">
     <a class="brand" href="/">Evidence <span>Platform</span></a>
-    <nav><a href="#how">How it works</a><a href="/demo">Live demo</a><a class="nav-cta" href="/app">Sign in</a></nav>
+    <nav><a href="#how">How it works</a><a href="#pricing">Pricing</a>{{DEMO_NAV}}<a class="nav-cta" href="/app">Sign in</a></nav>
   </div>
 </header>
 <main>
@@ -93,11 +112,12 @@ footer{max-width:1180px;margin:0 auto;padding:36px 24px 48px;color:var(--muted);
       <h1>Answer security questionnaires. <em>Keep the receipts.</em></h1>
       <p class="lede">Every draft comes from your own policies, with the supporting sentence attached. Anything the evidence cannot support goes to a named human, not into a confident guess.</p>
       <div class="cta">
-        <a class="button" href="/demo">Try the live demo</a>
+        <a class="button" href="/app">Start your free trial</a>
+        {{DEMO_BUTTON}}
         <a class="button" href="/samples.zip" style="background:#fff;color:var(--ink);border:1px solid var(--line)">Download sample questionnaire + policies</a>
-        <span class="note">Sample policies. No signup. Nothing saved.</span>
       </div>
-      <p class="small-note">The demo runs the real pipeline on synthetic data and resets automatically. Do not upload customer documents.</p>
+      <p class="note">Free for {{TRIAL_DAYS}} days. No credit card. Plan limits are enforced on the server.</p>
+      <p class="small-note">{{DEMO_NOTE}}</p>
     </div>
     <aside class="hero-panel" aria-label="Sample questionnaire answer">
       <div class="panel-top"><span>Sample questionnaire</span><span class="status">Needs review</span></div>
@@ -131,11 +151,90 @@ footer{max-width:1180px;margin:0 auto;padding:36px 24px 48px;color:var(--muted);
       <p class="cite">source: security_policy.md#1 - confidence 0.91 - cited answer</p>
     </div>
   </section>
+
+  <section class="pricing" id="pricing">
+    <p class="eyebrow"><span class="dot"></span> Pricing</p>
+    <h2 class="pricing-title">Start free. Upgrade when the questionnaires keep coming.</h2>
+    <p class="pricing-lede">One workspace, one bill. Limits are enforced on the server for each workspace and reset on the first of every calendar month (UTC).</p>
+    <div class="plans">
+{{TRIAL_CARD}}
+{{TEAM_CARD}}
+{{BUSINESS_CARD}}
+    </div>
+    <p class="pricing-note">Paid plans are monthly Stripe subscriptions created server-side; card details never touch this app and the signed webhook, not the browser, changes the plan. Every flagged answer still needs a named human decision before export - no plan can auto-send.</p>
+  </section>
 </main>
-<footer>Evidence Platform - a working demo, not a certification or an audit opinion.</footer>
+<footer>Evidence Platform - answers cited from your policies, approved by a named human. Not a certification or an audit opinion.</footer>
 </body>
 </html>
 """
+
+
+def _escape(text):
+    """Escape text for the one page that renders server-built HTML."""
+    return html.escape(str(text), quote=True)
+
+
+def _count(value):
+    return "{:,}".format(int(value))
+
+
+def _price_label(plan):
+    """An operator's display price, because the amount lives in Stripe."""
+    env = {"team": "EP_DISPLAY_PRICE_TEAM", "business": "EP_DISPLAY_PRICE_BUSINESS"}
+    label = (os.environ.get(env[plan]) or "").strip()
+    if label:
+        return _escape(label), "per month, billed monthly through Stripe"
+    return "Monthly", "the price is confirmed on Stripe's checkout page"
+
+
+def _plan_card(plan, name, blurb, featured=False):
+    limits = billing.limits(plan)
+    if plan == billing.TRIAL:
+        price = "$0"
+        sub = "for %s days, no credit card" % _count(billing.trial_days())
+    else:
+        price, sub = _price_label(plan)
+    rows = ["%s questions a month" % _count(limits["questions"]),
+            "%s seats" % _count(limits["seats"]),
+            "%s agent runs a month" % _count(limits["agent_runs"])]
+    return ('<div class="plan%s"><div class="plan-head"><h3>%s</h3>'
+            '<p class="plan-blurb">%s</p></div>'
+            '<p class="plan-price">%s<span>%s</span></p>'
+            '<ul class="plan-list">%s</ul>'
+            '<a class="button plan-button" href="/app">Start your free trial</a></div>'
+            % (" featured" if featured else "", _escape(name), _escape(blurb),
+               price, sub, "".join("<li>%s</li>" % row for row in rows)))
+
+
+def landing(demo=False):
+    """The public front door: pricing and a self-serve trial in every deployment.
+
+    Plan limits come from ``server.billing`` so this page cannot drift from
+    what the server enforces; a paid price is an optional operator label
+    because the real amount is the Stripe price.
+    """
+    demo_nav = '<a href="/demo">Live demo</a>' if demo else ""
+    demo_button = ('<a class="button" href="/demo" style="background:#fff;'
+                   'color:var(--ink);border:1px solid var(--line)">Try the live demo</a>'
+                   if demo else "")
+    demo_note = (
+        "The demo runs the real pipeline on synthetic data and resets "
+        "automatically. Do not upload customer documents." if demo else
+        "Every draft cites the sentence behind it; anything the evidence "
+        "cannot support waits for a named reviewer.")
+    return (LANDING
+            .replace("{{DEMO_NAV}}", demo_nav)
+            .replace("{{DEMO_BUTTON}}", demo_button)
+            .replace("{{DEMO_NOTE}}", demo_note)
+            .replace("{{TRIAL_DAYS}}", _count(billing.trial_days()))
+            .replace("{{TRIAL_CARD}}", _plan_card(
+                billing.TRIAL, "Trial", "Try the real pipeline on your own policies before you pay."))
+            .replace("{{TEAM_CARD}}", _plan_card(
+                "team", "Team", "For a team answering a customer questionnaire every quarter.", featured=True))
+            .replace("{{BUSINESS_CARD}}", _plan_card(
+                "business", "Business", "For a security team answering questionnaires every week.")))
+
 
 PAGE = """<!doctype html>
 <html lang="en">

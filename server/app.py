@@ -578,11 +578,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, raw=ui.PAGE.encode(), ctype="text/html; charset=utf-8",
                               headers={"Content-Security-Policy": ui.CSP})
         if route in ("/", "/index.html"):
-            if demo_enabled() and route == "/":
-                return self._send(200, raw=ui.LANDING.encode(),
-                                  ctype="text/html; charset=utf-8",
-                                  headers={"Content-Security-Policy": ui.CSP})
-            return self._send(200, raw=ui.PAGE.encode(), ctype="text/html; charset=utf-8",
+            # The public front door is the marketing page in every deployment;
+            # the console lives at /app so a stranger can read pricing and start
+            # a free trial without an admin.
+            return self._send(200, raw=ui.landing(demo=demo_enabled()).encode(),
+                              ctype="text/html; charset=utf-8",
                               headers={"Content-Security-Policy": ui.CSP})
         if self.path == "/ui.js":
             return self._send(200, raw=ui.JS.encode(), ctype="application/javascript; charset=utf-8")

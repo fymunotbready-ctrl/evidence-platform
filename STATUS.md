@@ -62,7 +62,10 @@ Updated 2026-12-03.
   assignment, email/Slack notifications and due dates do not.
 - **M6:** a public workspace trust page exists from approved answers. The
   per-workspace value report, publishing control and our own trust page do not.
-- **M7:** self-serve signup, a seeded demo and empty states exist. The measured
+- **M7:** self-serve signup, a seeded demo and empty states exist. The landing
+  page is the public front door in every deployment: its pricing cards read
+  their limits from `billing`, an optional display price can be set, and the CTA
+  starts a free Trial (the console moved to `/app`). The measured
   time-to-first-approved-answer flow and onboarding friction list do not.
 - **M8:** the synthetic benchmark exists. Real permissioned questionnaires with a
   human answer key do not.

@@ -62,6 +62,30 @@ class DemoTests(unittest.TestCase):
         self.assertIn("text/html", headers.get("Content-Type", ""))
         self.assertIn("script-src 'self'", headers.get("Content-Security-Policy", ""))
 
+    def test_landing_sells_pricing_and_a_free_trial(self):
+        status, body, _, _ = self.req(self.opener(), "/")
+        self.assertEqual(status, 200)
+        page = body.decode()
+        self.assertIn('id="pricing"', page)
+        self.assertIn("Start your free trial", page)
+        self.assertIn('href="/app"', page)
+        from server import billing
+        limits = billing.limits("team")
+        self.assertIn("%d questions a month" % limits["questions"], page)
+        self.assertIn("%d seats" % limits["seats"], page)
+        self.assertNotIn("{{", page)
+
+    def test_landing_escapes_an_operator_price(self):
+        os.environ["EP_DISPLAY_PRICE_TEAM"] = '<b>"79"</b> per month'
+        try:
+            status, body, _, _ = self.req(self.opener(), "/")
+        finally:
+            os.environ.pop("EP_DISPLAY_PRICE_TEAM", None)
+        self.assertEqual(status, 200)
+        page = body.decode()
+        self.assertIn("&lt;b&gt;&quot;79&quot;&lt;/b&gt; per month", page)
+        self.assertNotIn('<b>"79"</b>', page)
+
     def test_demo_autologin_lands_in_seeded_workspace(self):
         opener = self.opener()
         started = time.monotonic()
